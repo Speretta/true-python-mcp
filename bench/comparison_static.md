@@ -1,6 +1,6 @@
 # How tpmcp compares to other Python notebook, analysis, and execution MCP servers
 
-This document compares tpmcp with seven Python MCP servers and one notebook CLI. It covers the five categories that touch Python code and notebooks:
+This document compares tpmcp with seven Python MCP servers and one notebook CLI. It covers the categories that touch Python code and notebooks:
 
 - **File-based notebook editing**: [jbeno/cursor-notebook-mcp](https://github.com/jbeno/cursor-notebook-mcp).
 - **Live Jupyter pairing**: [datalayer/jupyter-mcp-server](https://github.com/datalayer/jupyter-mcp-server) and [block/mcp-jupyter](https://github.com/block/mcp-jupyter).
@@ -16,7 +16,7 @@ The rules this document holds itself to: every version is pinned with `==`; ever
 
 ## The short version
 
-- The field splits into five categories: file-based notebook editors, live-Jupyter pairing servers, an editor-embedded server, code analyzers, and code executors. Each answers a different need; the headline table below labels every stack with its category, and steps a category cannot serve are marked skipped with reasons, never faked.
+- The field splits into five MCP categories: file-based notebook editors, live-Jupyter pairing servers, an editor-embedded server, code analyzers, and code executors. Two more are measured separately: remote documentation retrieval and command-line tooling. Each answers a different need; the headline table below labels every stack with its category, and steps a category cannot serve are marked skipped with reasons, never faked.
 - tpmcp is one static binary with no runtime to install. The seven MCP servers are Python stacks; datalayer and block also need a running JupyterLab server with a kernel next to the MCP process, and mcp-run-python also runs Deno hosting a Pyodide sandbox.
 - Conflict test: the file is rewritten on disk between the AI's read and its write. tpmcp refuses the stale edit with a revision conflict. block/mcp-jupyter also refuses it, with a change-detection guard its README does not advertise; credit where it is due.
 - cursor-notebook-mcp applies the stale edit over the external change: among the MCP servers it was the only one that lost the external edit. datalayer returns success while the file on disk keeps the external edit; its in-memory model and the disk silently diverge, a distinct failure mode.
@@ -45,7 +45,7 @@ All values are medians, taken across the samples inside each window and across r
 
 This section describes exactly what the harness in [bench/](bench) does. Nothing here is aspirational; every step maps to code you can read.
 
-### The field, in five categories
+### The field, by category
 
 - **Notebook editor via files**: tpmcp, [jbeno/cursor-notebook-mcp](https://github.com/jbeno/cursor-notebook-mcp): edit `.ipynb` on disk; no server, no kernel.
 - **Live Jupyter pairing**: [datalayer/jupyter-mcp-server](https://github.com/datalayer/jupyter-mcp-server), [block/mcp-jupyter](https://github.com/block/mcp-jupyter): an MCP server next to a running JupyterLab; edits and execution go through the server and its kernels.
@@ -137,6 +137,7 @@ analyzer runs with the writable-workdir flags from its Startup finding. marimo's
 
 - **Headline: container cgroup memory**, read via `docker stats --no-stream` (`MemUsage`) by [bench/sampler.py](bench/sampler.py). This is the accounting Docker itself enforces limits with: it counts every process in the container exactly once, with no shared-page double counting, and excludes file-cache pages.
 - **Secondary: per-process RSS**, walking the process tree from the container's init PID through the host `/proc`. RSS counts pages shared between processes (for example libpython shared by a Jupyter server and its kernels) once per process, so this sum slightly overstates multi-process stacks; the cgroup headline has no such distortion. The captured process lists (`procs_idle.txt`, `procs_ops.txt`, with PID, PPID, RSS, and full command line) are published next to the numbers so readers can audit exactly what was counted.
+- **Per-call peak**: the column is "Peak RSS while serving one call (process / tree)"; for a CLI stack it is one fresh process per call, for a resident MCP server it is the server at its call peak (its idle baseline is the Idle RAM column).
 - **Time to ready**: for stdio stacks, container launch (the `docker run` that starts the server) to the answered `tools/list`. For marimo (HTTP), the container is brought up first and its start time is recorded separately in `meta.json`; the ready time covers the MCP handshake itself. Where a server re-runs setup work at every start (runpython's Deno dependency step), that cost is included in the ready time, not hidden.
 - **Disk footprint**: the uncompressed image size from `docker image inspect`.
 
@@ -220,15 +221,16 @@ The table collects the structural facts: category, who maintains each project, u
 | [Anselmoo/mcp-server-analyzer](https://github.com/Anselmoo/mcp-server-analyzer) 0.4.1 | code analysis (strings) | Anselmoo (individual) | MIT | Python ≥3.13 + FastMCP; ruff/ty/vulture come bundled as pip dependencies; Biome tools need Node.js 22+ (the official image ships without it) | 1 Python process (+ brief ruff/ty/vulture subprocesses during `analyze-code`) | stdio |
 | [pydantic/mcp-run-python](https://github.com/pydantic/mcp-run-python) 0.0.22 (retired) | code execution (WASM) | Pydantic (org) | MIT | Python + Deno (upstream pins no Deno version); Pyodide fetched into the Deno env | python launcher + deno | stdio (streamable-HTTP modes also exist) |
 | [yzfly/mcp-python-interpreter](https://github.com/yzfly/mcp-python-interpreter) 1.2.3 | code execution (subprocess) | yzfly (individual) | **NOASSERTION** (GitHub license field) | pip package; executes in the selected Python environment (in our container: the container's own Python) | 1 Python process | stdio |
+| [nb-cli (jupyter-ai-contrib)](https://github.com/jupyter-ai-contrib/nb-cli) 0.0.10 | notebook CLI (no resident process) | jupyter-ai-contrib (org) | BSD-3-Clause | a Jupyter kernel (ipykernel) only for `nb execute`; the rest is one static binary | 0 resident; one `nb` process per call (+ one kernel for execute) | shell (one command per operation) |
 
 Prerequisites and process shapes are from the projects' READMEs and docs as quoted in the paragraphs below, and from the process lists our runs captured. Adoption figures are GitHub stars and PyPI downloads as of 2026-10-15 (re-checked 2026-10-16 for the three new stacks, where noted).
 
-**tpmcp** exposes 15 tools (plus 6 file tools with `--file-tools`) answering in markdown or JSON. Every read returns a revision code; every write must send it back, and a stale write is refused with the new revision. Edits return the diff of what changed, and ruff lint/format is compiled in. The full `cell_edit` response from our run1 audit (musl release build, 2026-10-15):
+**tpmcp** exposes 17 tools (plus 6 file tools with `--file-tools`) answering in markdown or JSON. Every read returns a revision code; every notebook, cell and analysis write must send it back (the file tools take it optionally), and a stale write is refused with the new revision. Edits return the diff of what changed, and ruff lint/format is compiled in. The full `cell_edit` response from our run1 audit (musl release build, 2026-10-15):
 
 ````text
 edited cell 4
 path: /work/bench.ipynb
-revision: b7893d5f20ae8acc
+revision: b3:b7893d5f20ae8acc
 
 ```diff
 -greeting = "hello bench"
@@ -453,7 +455,7 @@ The huge "notebook MCP" repos target Google NotebookLM, not Python notebooks: [j
 
 ### The Rust/Go sibling sweep
 
-GitHub API sweeps on 2026-10-15 found no second project in "Rust + byte-exact notebook editing + built-in ruff": tpmcp is effectively alone in that combination. The nearest relatives, for the record: [VeryEvilHumna/mcp-server-jupyter-edit](https://github.com/VeryEvilHumna/mcp-server-jupyter-edit) (Rust, 5 stars, self-described "vibecoded", markdown round-trip rather than byte-exact edits, no conflict guard) and [KidiXDev/ipynb-mcp](https://github.com/KidiXDev/ipynb-mcp) (Go, 2 stars). Lint-side Rust cousins exist but are different tools: [Goldziher/poly](https://github.com/Goldziher/poly) (20 stars, polyglot repo linter) and [mustel-py/mustel](https://github.com/mustel-py/mustel) (19 stars). No 2026 newcomer (created ≥2026, more than 200 stars) exists in any of the five categories.
+GitHub API sweeps on 2026-10-15 found no second project in "Rust + byte-exact notebook editing + built-in ruff": tpmcp is effectively alone in that combination. The nearest relatives, for the record: [VeryEvilHumna/mcp-server-jupyter-edit](https://github.com/VeryEvilHumna/mcp-server-jupyter-edit) (Rust, 5 stars, self-described "vibecoded", markdown round-trip rather than byte-exact edits, no conflict guard) and [KidiXDev/ipynb-mcp](https://github.com/KidiXDev/ipynb-mcp) (Go, 2 stars). Lint-side Rust cousins exist but are different tools: [Goldziher/poly](https://github.com/Goldziher/poly) (20 stars, polyglot repo linter) and [mustel-py/mustel](https://github.com/mustel-py/mustel) (19 stars). No 2026 newcomer (created ≥2026, more than 200 stars) exists in any of the five MCP categories.
 
 ## Reproduce it
 

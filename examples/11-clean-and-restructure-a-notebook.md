@@ -3,8 +3,9 @@
 The user has `examples/demo/cleanup.ipynb`, a notebook they are about to
 commit. It has stored outputs they do not want in git, a "Findings" note that
 was typed as a code cell, and that note left in the middle of the code. This
-example walks four of the cell tools in one pass: clear the outputs, tag the
-parameters cell, convert the note to markdown, and move it to the end.
+example walks four operations across two tools: `cell_update` clears the
+outputs, tags the parameters cell and converts the note to markdown, then
+`cell_move` moves it to the end.
 
 > **User asks the AI:** *"Tidy examples/demo/cleanup.ipynb before I commit it:
 > clear the outputs, tag the parameters cell, and make that 'Findings' note a
@@ -31,7 +32,7 @@ tpmcp answers:
 
 ````markdown
 notebook: examples/demo/cleanup.ipynb
-revision: e57ffacfbdb62a48
+revision: b3:e57ffacfbdb62a48
 cells: 4 (3 code, 1 markdown) · nbformat 4.5
 
 ### [0] markdown · 3 lines · id 3aa1b2c3
@@ -66,16 +67,18 @@ outputs(1): stream(stdout)
 Three code cells, each with a stored `stream(stdout)` output, and the
 "Findings" note in cell 2, typed as code, but it is markdown text.
 
-## Step 2: Strip the outputs (`cell_clear_outputs`)
+## Step 2: Strip the outputs (`cell_update`)
 
-Omitting `cell` clears every code cell in one call. The LLM sends:
+Omitting `cells` targets every code cell, so `clear_outputs` clears all three
+in one call. The LLM sends:
 
 ````json
 {
-  "name": "cell_clear_outputs",
+  "name": "cell_update",
   "arguments": {
     "path": "examples/demo/cleanup.ipynb",
-    "revision": "e57ffacfbdb62a48"
+    "revision": "b3:e57ffacfbdb62a48",
+    "clear_outputs": true
   }
 }
 ````
@@ -83,31 +86,33 @@ Omitting `cell` clears every code cell in one call. The LLM sends:
 tpmcp answers:
 
 ````markdown
-cleared outputs of 3 code cells
+updated 3 cell(s)
 path: examples/demo/cleanup.ipynb
-revision: 77b022742fd1f6ca
+revision: b3:77b022742fd1f6ca
 ````
 
 Each code cell's `outputs` becomes `[]` and its `execution_count` becomes
 `null`, per the nbformat spec. The notebook is now clean to commit.
 
-## Step 3: Tag the parameters cell (`cell_set_metadata`)
+## Step 3: Tag the parameters cell (`cell_update`)
 
 The `x = 42` cell is the notebook's parameter, so the AI tags it the way
 papermill expects. The LLM sends:
 
 ````json
 {
-  "name": "cell_set_metadata",
+  "name": "cell_update",
   "arguments": {
     "path": "examples/demo/cleanup.ipynb",
-    "cell": 1,
+    "revision": "b3:77b022742fd1f6ca",
+    "cells": [
+      1
+    ],
     "metadata": {
       "tags": [
         "parameters"
       ]
-    },
-    "revision": "77b022742fd1f6ca"
+    }
   }
 }
 ````
@@ -115,32 +120,34 @@ papermill expects. The LLM sends:
 tpmcp answers:
 
 ````markdown
-replaced metadata of cell 1
+updated 1 cell(s)
 path: examples/demo/cleanup.ipynb
-revision: 106e8529a2564318
+revision: b3:106e8529a2564318
 
-previous metadata:
+cell 1 previous metadata:
 ```json
 {}
 ```
 ````
 
-`cell_set_metadata` is a full replace, not a patch, and it echoes the
+`metadata` is a full replace, not a patch, and `cell_update` echoes the
 previous object (`{}`) so the change can be undone. Only the metadata moved;
 the cell's source, `id`, and `outputs` are untouched.
 
-## Step 4: Turn the note into markdown (`cell_set_type`)
+## Step 4: Turn the note into markdown (`cell_update`)
 
 The LLM converts cell 2, the "Findings" note, from code to markdown:
 
 ````json
 {
-  "name": "cell_set_type",
+  "name": "cell_update",
   "arguments": {
     "path": "examples/demo/cleanup.ipynb",
-    "cell": 2,
-    "cell_type": "markdown",
-    "revision": "106e8529a2564318"
+    "revision": "b3:106e8529a2564318",
+    "cells": [
+      2
+    ],
+    "cell_type": "markdown"
   }
 }
 ````
@@ -148,9 +155,9 @@ The LLM converts cell 2, the "Findings" note, from code to markdown:
 tpmcp answers:
 
 ````markdown
-cell 2 is now markdown
+updated 1 cell(s)
 path: examples/demo/cleanup.ipynb
-revision: 02dda097c585818d
+revision: b3:02dda097c585818d
 ````
 
 Converting code to markdown keeps the source text as-is and drops the cell's
@@ -168,7 +175,7 @@ The LLM moves the note (still cell 2) to the end of the notebook:
     "path": "examples/demo/cleanup.ipynb",
     "from": 2,
     "to": 3,
-    "revision": "02dda097c585818d"
+    "revision": "b3:02dda097c585818d"
   }
 }
 ````
@@ -176,9 +183,9 @@ The LLM moves the note (still cell 2) to the end of the notebook:
 tpmcp answers:
 
 ````markdown
-moved cell 2 to index 3
+moved cell 2 to index 3 (0-based)
 path: examples/demo/cleanup.ipynb
-revision: 41c58f4236497c44
+revision: b3:41c58f4236497c44
 ````
 
 `to` is interpreted after removing the cell: with four cells, `from: 2, to: 3`
@@ -201,7 +208,7 @@ tpmcp answers:
 
 ````markdown
 notebook: examples/demo/cleanup.ipynb
-revision: 41c58f4236497c44
+revision: b3:41c58f4236497c44
 cells: 4 (2 code, 2 markdown) · nbformat 4.5
 
 ### [0] markdown · 3 lines · id 3aa1b2c3
@@ -319,10 +326,11 @@ The notebook changed like this (`diff -u` against the original):
   ],
 ````
 
-Every change is one the four tools made: the `tags` metadata on cell 1, the
-cleared `outputs` and `execution_count` on the code cells, and the note
-re-typed as markdown and moved to the end. Each cell kept its `id`, and the
-notebook metadata never changed.
+Every change is one of the four operations: the `tags` metadata on cell 1
+(`cell_update`), the cleared `outputs` and `execution_count` on the code cells
+(`cell_update` with `clear_outputs`), and the note re-typed as markdown
+(`cell_update`) and moved to the end (`cell_move`). Each cell kept its `id`,
+and the notebook metadata never changed.
 
 ## The input file
 

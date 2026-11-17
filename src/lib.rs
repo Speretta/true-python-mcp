@@ -8,7 +8,7 @@
 //!   implements byte-exact `.ipynb` handling
 //! - [`render`]: markdown/JSON rendering of notebooks and diagnostics
 //! - [`ruff`]: the isolated ruff integration (lint, fix, format)
-//! - [`server`]: the rmcp [`ServerHandler`] implementation
+//! - [`server`]: the rmcp `ServerHandler` implementation
 //!
 //! Tool implementations live in `tools/` and are wired into the server's tool
 //! router; each module is self-contained and stays under 500 lines.

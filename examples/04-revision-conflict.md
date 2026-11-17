@@ -23,7 +23,7 @@ The LLM sends:
 tpmcp answers:
 ````markdown
 notebook: examples/demo/plan.py
-revision: 80b86cd3d49ef040
+revision: b3:80b86cd3d49ef040
 cells: 4 (3 code, 1 markdown) · marimo 0.25.1
 
 ### [3] code · 1 lines
@@ -32,7 +32,7 @@ revenue = 1200
 ```
 ````
 
-A read can show a window instead of the whole notebook: `start: 3` with `limit: 1` returns only cell 3. The answer carries revision `80b86cd3d49ef040`, a short hash of the file state; the coming edit must present it.
+A read can show a window instead of the whole notebook: `start: 3` with `limit: 1` returns only cell 3. The answer carries revision `b3:80b86cd3d49ef040`, a short hash of the file state; the coming edit must present it.
 
 ## Meanwhile, in VS Code
 
@@ -51,19 +51,19 @@ The LLM sends:
     "path": "examples/demo/plan.py",
     "cell": 3,
     "source": "revenue = 1500",
-    "revision": "80b86cd3d49ef040"
+    "revision": "b3:80b86cd3d49ef040"
   }
 }
 ````
 
 tpmcp refuses the change (isError=true) and explains why:
 ````markdown
-revision conflict for examples/demo/plan.py: expected 80b86cd3d49ef040, file is now at aad84c8f283906a6; re-read the file and retry with its current revision
+revision conflict for examples/demo/plan.py: expected b3:80b86cd3d49ef040, file is now at b3:aad84c8f283906a6; re-read the file and retry with its current revision
 ````
 
 The machine-readable part (structuredContent):
 ````json
-{"current_revision":"aad84c8f283906a6","error":"conflict","expected_revision":"80b86cd3d49ef040","message":"revision conflict for examples/demo/plan.py: expected 80b86cd3d49ef040, file is now at aad84c8f283906a6; re-read the file and retry with its current revision","path":"examples/demo/plan.py"}
+{"current_revision":"b3:aad84c8f283906a6","error":"conflict","expected_revision":"b3:80b86cd3d49ef040","message":"revision conflict for examples/demo/plan.py: expected b3:80b86cd3d49ef040, file is now at b3:aad84c8f283906a6; re-read the file and retry with its current revision","path":"examples/demo/plan.py"}
 ````
 
 The AI sent the old revision, so the revision guard refused the write. The refused call changed nothing on disk: the user comment is still there, and cell 3 still says `revenue = 1200`. The error also arrives in machine-readable form, with `"error": "conflict"` and the current revision, so the AI knows what to do next.
@@ -85,7 +85,7 @@ The LLM sends:
 tpmcp answers:
 ````markdown
 notebook: examples/demo/plan.py
-revision: aad84c8f283906a6
+revision: b3:aad84c8f283906a6
 cells: 4 (3 code, 1 markdown) · marimo 0.25.1
 
 ### [3] code · 1 lines
@@ -94,7 +94,7 @@ revenue = 1200
 ```
 ````
 
-The fresh read returns revision `aad84c8f283906a6`, the same one the error reported. Cell 3 still contains `revenue = 1200`, so the AI keeps its plan and only updates the revision.
+The fresh read returns revision `b3:aad84c8f283906a6`, the same one the error reported. Cell 3 still contains `revenue = 1200`, so the AI keeps its plan and only updates the revision.
 
 ## Step 4: Retry the edit (`cell_set_source`)
 
@@ -106,24 +106,28 @@ The LLM sends:
     "path": "examples/demo/plan.py",
     "cell": 3,
     "source": "revenue = 1500",
-    "revision": "aad84c8f283906a6"
+    "revision": "b3:aad84c8f283906a6"
   }
 }
 ````
 
 tpmcp answers:
 ````markdown
-updated source of cell 3
+updated source of cell 3 (0-based)
 path: examples/demo/plan.py
-revision: 423a32b2c63058af
+revision: b3:423a32b2c63058af
 
 ### [3] code · 1 lines
 ```python
    1 | revenue = 1500
 ```
+
+bytes: 14 -> 14 (1 line(s))
 ````
 
-With the current revision the write succeeds. The answer shows the new cell source, with a line number, and the next revision `423a32b2c63058af`.
+With the current revision the write succeeds. The answer shows the new cell
+source with a line number, the byte length before and after (14 -> 14, no
+trailing-newline change), and the next revision `b3:423a32b2c63058af`.
 
 ## Result
 

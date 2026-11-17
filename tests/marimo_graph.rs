@@ -3,10 +3,10 @@
 //! deep-nesting stacker guard. Core round-trip/mutation tests live in
 //! tests/marimo.rs, markdown cells in tests/marimo_markdown.rs.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
-mod common;
+use tpmcp_test_support::{
+    Must, fail, ground_truth_python, marimo_fixture, run_python, synthetic_marimo,
+};
 
-use common::{ground_truth_python, marimo_fixture, run_python, synthetic_marimo};
 use tpmcp::notebook::{Notebook, open};
 
 /// Ground truth: marimo's own graph validator over the same fixtures.
@@ -47,7 +47,7 @@ fn codes(findings: &[tpmcp::notebook::Finding]) -> Vec<(&str, Option<usize>)> {
 
 #[test]
 fn check_flags_cycles() {
-    let notebook = open(&marimo_fixture("graph_cycle.py")).unwrap();
+    let notebook = open(&marimo_fixture("graph_cycle.py")).must();
     let findings = notebook.check();
     assert_eq!(codes(&findings), vec![("cycle", Some(0))], "{findings:?}");
     assert!(findings[0].message.contains("0, 1"), "{findings:?}");
@@ -56,7 +56,7 @@ fn check_flags_cycles() {
 
 #[test]
 fn check_flags_multiple_definitions() {
-    let notebook = open(&marimo_fixture("graph_dupedef.py")).unwrap();
+    let notebook = open(&marimo_fixture("graph_dupedef.py")).must();
     let findings = notebook.check();
     assert_eq!(
         codes(&findings),
@@ -69,7 +69,7 @@ fn check_flags_multiple_definitions() {
 
 #[test]
 fn check_flags_setup_root() {
-    let notebook = open(&marimo_fixture("graph_setup_root.py")).unwrap();
+    let notebook = open(&marimo_fixture("graph_setup_root.py")).must();
     let findings = notebook.check();
     assert_eq!(
         codes(&findings),
@@ -144,7 +144,7 @@ if __name__ == "__main__":
 
 #[test]
 fn check_flags_missing_mo() {
-    let notebook = open(MISSING_MO).unwrap();
+    let notebook = open(MISSING_MO).must();
     let findings = notebook.check();
     assert_eq!(
         codes(&findings),
@@ -160,7 +160,7 @@ fn check_flags_missing_mo() {
 
 #[test]
 fn check_does_not_flag_missing_mo_when_imported() {
-    let notebook = open(MO_IMPORT_MARKDOWN).unwrap();
+    let notebook = open(MO_IMPORT_MARKDOWN).must();
     let findings = notebook.check();
     assert!(
         findings.iter().all(|finding| finding.code != "missing-mo"),
@@ -170,7 +170,7 @@ fn check_does_not_flag_missing_mo_when_imported() {
 
 #[test]
 fn check_does_not_flag_missing_mo_from_setup_block() {
-    let notebook = open(SETUP_MO_MARKDOWN).unwrap();
+    let notebook = open(SETUP_MO_MARKDOWN).must();
     let findings = notebook.check();
     assert!(
         findings.iter().all(|finding| finding.code != "missing-mo"),
@@ -180,7 +180,7 @@ fn check_does_not_flag_missing_mo_from_setup_block() {
 
 #[test]
 fn check_reports_stale_drift_as_info() {
-    let notebook = open(&marimo_fixture("graph_stale.py")).unwrap();
+    let notebook = open(&marimo_fixture("graph_stale.py")).must();
     let findings = notebook.check();
     assert_eq!(
         codes(&findings),
@@ -217,12 +217,12 @@ def _(print):
 if __name__ == "__main__":
     app.run()
 "#;
-    let notebook = open(content).unwrap();
+    let notebook = open(content).must();
     let findings = notebook.check();
     let stale = findings
         .iter()
         .find(|finding| finding.code == "stale-signature")
-        .expect("the stale signature should be flagged");
+        .must_msg("the stale signature should be flagged");
     assert!(
         stale.message.contains("as of Python 3.13"),
         "the builtin assumption must be surfaced: {}",
@@ -239,12 +239,12 @@ fn check_is_clean_on_valid_fixtures() {
         "empty.py",
         "no_cells.py",
     ] {
-        let notebook = open(&marimo_fixture(name)).unwrap();
+        let notebook = open(&marimo_fixture(name)).must();
         assert_eq!(notebook.check(), Vec::new(), "{name} should be clean");
     }
     // broken.py: the unparsable region is one syntax finding; the intact
     // cell after it is still analyzed (its stored return is stale drift).
-    let notebook = open(&marimo_fixture("broken.py")).unwrap();
+    let notebook = open(&marimo_fixture("broken.py")).must();
     let findings = notebook.check();
     assert_eq!(
         codes(&findings),
@@ -270,22 +270,22 @@ fn check_matches_real_marimo_graph_errors() {
         "generate.py",
     ];
     let dir = std::env::temp_dir().join(format!("tpmcp-graph-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).must();
     for name in fixtures {
         let path = dir.join(name);
-        std::fs::write(&path, marimo_fixture(name)).unwrap();
-        let output = run_python(&py, GRAPH_CHECK, &[path.to_str().unwrap()]);
+        std::fs::write(&path, marimo_fixture(name)).must();
+        let output = run_python(&py, GRAPH_CHECK, &[path.to_str().must()]);
         let mut marimo_errors: Vec<(String, String)> = output
             .lines()
             .filter(|line| !line.is_empty())
             .map(|line| {
-                let (cid, kind) = line.split_once(' ').unwrap();
+                let (cid, kind) = line.split_once(' ').must();
                 (cid.to_string(), kind.to_string())
             })
             .collect();
         marimo_errors.sort();
 
-        let notebook = open(&marimo_fixture(name)).unwrap();
+        let notebook = open(&marimo_fixture(name)).must();
         let mut ours: Vec<(String, String)> = notebook
             .check()
             .iter()
@@ -307,7 +307,7 @@ fn check_matches_real_marimo_graph_errors() {
                 }
                 let cells: Vec<String> = message_cells(&finding.message);
                 if cells.is_empty() {
-                    vec![(finding.cell.unwrap().to_string(), mapped.to_string())]
+                    vec![(finding.cell.must().to_string(), mapped.to_string())]
                 } else {
                     cells.into_iter().map(|c| (c, mapped.to_string())).collect()
                 }
@@ -341,7 +341,8 @@ fn deeply_nested_marimo_cell_does_not_crash() {
         let body = format!("x = {}1", "1+".repeat(terms - 1));
         let src = synthetic_marimo(&[&body]);
         eprintln!("stage: opening ({terms} terms)");
-        let notebook = open(&src).unwrap_or_else(|error| panic!("deep cell must parse: {error}"));
+        let notebook =
+            open(&src).unwrap_or_else(|error| fail(format!("deep cell must parse: {error}")));
         eprintln!("stage: opened, checking");
         let findings = notebook.check();
         eprintln!("stage: checked");
@@ -351,14 +352,14 @@ fn deeply_nested_marimo_cell_does_not_crash() {
         );
         return;
     }
-    let exe = std::env::current_exe().unwrap();
+    let exe = std::env::current_exe().must();
     let output = std::process::Command::new(exe)
         .arg("--exact")
         .arg("deeply_nested_marimo_cell_does_not_crash")
         .arg("--nocapture")
         .env(CHILD_ENV, "1")
         .output()
-        .unwrap_or_else(|error| panic!("spawn deep-nesting child: {error}"));
+        .unwrap_or_else(|error| fail(format!("spawn deep-nesting child: {error}")));
     assert!(
         output.status.success(),
         "deep nesting killed the analysis child (exit {:?}); stderr:\n{}",

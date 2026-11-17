@@ -2,10 +2,10 @@
 //! diagnostics, query paging messages, UTF-8 truncation boundaries, marimo
 //! diagnostics and the degraded lint path.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
-mod common;
+use tpmcp_test_support::{Must, Server, temp_dir};
 
-use common::{server::Server, temp_dir};
+const BIN: &str = env!("CARGO_BIN_EXE_tpmcp");
+
 use serde_json::json;
 
 /// G3: truncation lands mid-codepoint and must back off to a char boundary
@@ -17,7 +17,7 @@ fn truncation_backs_off_to_char_boundaries() {
     let path = dir.join("utf8.py");
     let emoji_line = format!("s = '{}'", "🙂".repeat(100));
     let cjk_line = format!("t = '{}'", "漢".repeat(100));
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     let (err, text, _) = server.call(
         "notebook_create",
         json!({"path": path, "cells": [
@@ -65,7 +65,7 @@ fn truncation_backs_off_to_char_boundaries() {
 fn empty_query_pages_stay_honest() {
     let dir = temp_dir("readparams-paging");
     let path = dir.join("page.ipynb");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     let (err, text, _) = server.call(
         "notebook_create",
         json!({"path": path, "cells": [
@@ -109,7 +109,7 @@ fn empty_query_pages_stay_honest() {
     );
     assert!(!err, "{text}");
     assert_eq!(window["range"], json!([3, 3]), "{window}");
-    assert!(window["cells"].as_array().unwrap().is_empty(), "{window}");
+    assert!(window["cells"].as_array().must().is_empty(), "{window}");
     let (err, text, _) = server.call("notebook_read", json!({"path": path, "start": u64::MAX}));
     assert!(!err && text.contains("(no cells in range)"), "{text}");
     let (err, text, window) = server.call(
@@ -117,7 +117,7 @@ fn empty_query_pages_stay_honest() {
         json!({"path": path, "limit": u64::MAX, "format": "json"}),
     );
     assert!(!err, "{text}");
-    assert_eq!(window["cells"].as_array().unwrap().len(), 3, "{window}");
+    assert_eq!(window["cells"].as_array().must().len(), 3, "{window}");
 }
 
 /// G2: diagnostics=check+lint on marimo .py over the wire — graph findings
@@ -125,7 +125,7 @@ fn empty_query_pages_stay_honest() {
 /// marimo file (the broken one degrades, it does not fail the read).
 #[test]
 fn marimo_diagnostics_over_the_wire() {
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
 
     let (err, text, found) = server.call(
         "notebook_read",
@@ -133,7 +133,7 @@ fn marimo_diagnostics_over_the_wire() {
                "diagnostics": "check+lint", "format": "json"}),
     );
     assert!(!err, "{text}");
-    let findings = found["findings"].as_array().unwrap();
+    let findings = found["findings"].as_array().must();
     assert!(
         findings.iter().any(|finding| finding["code"] == "cycle"),
         "{found}"
@@ -153,7 +153,7 @@ fn marimo_diagnostics_over_the_wire() {
                "diagnostics": "check+lint", "format": "json"}),
     );
     assert!(!err, "{text}");
-    let findings = found["findings"].as_array().unwrap();
+    let findings = found["findings"].as_array().must();
     assert!(
         findings
             .iter()
@@ -163,7 +163,7 @@ fn marimo_diagnostics_over_the_wire() {
     // The broken cell is skipped by the per-cell lint (it has no valid body);
     // its syntax error is surfaced by the graph finding above, not by ruff.
     assert!(
-        found["lint"].as_array().unwrap().is_empty(),
+        found["lint"].as_array().must().is_empty(),
         "the broken cell has no lintable body: {found}"
     );
 
@@ -193,7 +193,7 @@ fn marimo_diagnostics_over_the_wire() {
 /// instead of failing the read; a lintable file is unaffected.
 #[test]
 fn unavailable_lint_degrades_instead_of_failing_the_read() {
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
 
     let (err, text, _) = server.call(
         "notebook_read",
@@ -216,7 +216,7 @@ fn unavailable_lint_degrades_instead_of_failing_the_read() {
                "diagnostics": "check+lint", "format": "json"}),
     );
     assert!(!err, "{text}");
-    assert_eq!(found["findings"].as_array().unwrap().len(), 9, "{found}");
+    assert_eq!(found["findings"].as_array().must().len(), 9, "{found}");
     assert!(found["lint"].is_null(), "no lint half: {found}");
     assert!(found["lint_error"].as_str().is_some(), "{found}");
 
@@ -227,7 +227,7 @@ fn unavailable_lint_degrades_instead_of_failing_the_read() {
                "diagnostics": "check+lint", "format": "json"}),
     );
     assert!(!err, "{text}");
-    assert_eq!(found["lint"].as_array().unwrap().len(), 2, "{found}");
+    assert_eq!(found["lint"].as_array().must().len(), 2, "{found}");
     assert!(found.get("lint_error").is_none(), "{found}");
 
     // The blank-query rejection happens BEFORE any search work.
@@ -243,7 +243,7 @@ fn unavailable_lint_degrades_instead_of_failing_the_read() {
 fn read_parameters_outline_query_diagnostics() {
     let dir = temp_dir("readparams");
     let path = dir.join("nb.ipynb");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     let (err, text, _) = server.call(
         "notebook_create",
         json!({"path": path, "cells": [
@@ -260,7 +260,7 @@ fn read_parameters_outline_query_diagnostics() {
         json!({"path": path, "detail": "outline", "format": "json"}),
     );
     assert!(!err, "{text}");
-    assert_eq!(sc["cells"].as_array().unwrap().len(), 3);
+    assert_eq!(sc["cells"].as_array().must().len(), 3);
     assert!(
         sc["cells"][0]["source"].is_null(),
         "outline carries no source"
@@ -303,7 +303,7 @@ fn read_parameters_outline_query_diagnostics() {
         json!({"path": path, "diagnostics": "check", "detail": "outline", "format": "json"}),
     );
     assert!(!err, "{text}");
-    assert_eq!(sc["findings"].as_array().unwrap().len(), 0, "{sc}");
+    assert_eq!(sc["findings"].as_array().must().len(), 0, "{sc}");
     assert!(sc["lint"].is_null(), "check alone carries no lint: {sc}");
 
     // diagnostics=check+lint: ruff findings for the same snapshot
@@ -312,7 +312,7 @@ fn read_parameters_outline_query_diagnostics() {
         json!({"path": "tests/data/lint_sample.ipynb", "diagnostics": "check+lint", "format": "json"}),
     );
     assert!(!err, "{text}");
-    let lint = sc["lint"].as_array().unwrap();
+    let lint = sc["lint"].as_array().must();
     assert_eq!(lint.len(), 2, "{sc}");
     assert_eq!(lint[0]["code"], "F401");
     assert!(sc["revision"].as_str().is_some(), "read still chains: {sc}");

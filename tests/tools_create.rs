@@ -2,10 +2,10 @@
 //! protocol: the notebook_create conversion path (`from_path`). Sibling of
 //! tests/tools.rs.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
-mod common;
+use tpmcp_test_support::{Must, Server, ground_truth_python, run_python, temp_dir};
 
-use common::{ground_truth_python, run_python, server::Server, temp_dir};
+const BIN: &str = env!("CARGO_BIN_EXE_tpmcp");
+
 use serde_json::{Value, json};
 
 /// Ground truth: real marimo parses the converted file and compiles every
@@ -30,7 +30,7 @@ print("cells:", len(nb.cells))
 fn convert_with_from_path() {
     let dir = temp_dir("convert");
     let source = dir.join("source.ipynb");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     std::fs::write(
         &source,
         r##"{
@@ -57,7 +57,7 @@ fn convert_with_from_path() {
  "nbformat_minor": 5
 }"##,
     )
-    .unwrap();
+    .must();
 
     // → marimo: warnings for the magic, the raw cell and the dropped
     // outputs; the magic source stays verbatim so nothing is lost.
@@ -70,9 +70,9 @@ fn convert_with_from_path() {
     assert_eq!(sc["cell_count"], 3);
     let warnings: Vec<&str> = sc["warnings"]
         .as_array()
-        .unwrap()
+        .must()
         .iter()
-        .map(|warning| warning.as_str().unwrap())
+        .map(|warning| warning.as_str().must())
         .collect();
     assert!(
         warnings.iter().any(|line| line.contains("%matplotlib")),
@@ -88,7 +88,7 @@ fn convert_with_from_path() {
             .any(|line| line.contains("not stored in marimo")),
         "{warnings:?}"
     );
-    let converted = std::fs::read_to_string(&target).unwrap();
+    let converted = std::fs::read_to_string(&target).must();
     assert!(converted.contains("%matplotlib inline"), "{converted}");
     assert!(converted.contains("import marimo"), "{converted}");
 
@@ -106,7 +106,7 @@ fn convert_with_from_path() {
     );
     assert!(!err, "{text}");
     if let Some(py) = ground_truth_python() {
-        let report = run_python(&py, CONVERT_CHECK, &[clean.to_str().unwrap()]);
+        let report = run_python(&py, CONVERT_CHECK, &[clean.to_str().must()]);
         assert!(report.contains("cells:"), "{report}");
     }
 
@@ -119,7 +119,7 @@ fn convert_with_from_path() {
     assert!(!err, "{text}");
     assert!(text.contains("warnings:"), "{text}");
     assert!(text.contains("image/png"), "{text}");
-    let exported = std::fs::read_to_string(&export).unwrap();
+    let exported = std::fs::read_to_string(&export).must();
     assert!(exported.contains("# Title"), "{exported}");
     assert!(exported.contains("```python"), "{exported}");
     assert!(exported.contains("42"), "text output rendered: {exported}");
@@ -132,9 +132,9 @@ fn convert_with_from_path() {
         json!({"path": back, "from_path": "tests/data/marimo/emoji.py", "format": "json"}),
     );
     assert!(!err, "{text}");
-    assert!(sc["cell_count"].as_u64().unwrap() > 0, "{sc}");
-    let raw = std::fs::read_to_string(&back).unwrap();
-    let parsed: Value = serde_json::from_str(&raw).unwrap();
+    assert!(sc["cell_count"].as_u64().must() > 0, "{sc}");
+    let raw = std::fs::read_to_string(&back).must();
+    let parsed: Value = serde_json::from_str(&raw).must();
     assert_eq!(parsed["nbformat"], 4);
 
     // Mutual exclusion and the .md rules.
@@ -159,7 +159,7 @@ fn convert_with_from_path() {
 #[test]
 fn notebook_format_overrides_extension() {
     let dir = temp_dir("format-override");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
 
     // .py extension, jupyter override -> nbformat JSON on disk.
     let as_py = dir.join("jupyter.py");
@@ -170,8 +170,8 @@ fn notebook_format_overrides_extension() {
     );
     assert!(!err, "{text}");
     assert_eq!(sc["cell_count"], 1);
-    let raw = std::fs::read_to_string(&as_py).unwrap();
-    let parsed: Value = serde_json::from_str(&raw).unwrap();
+    let raw = std::fs::read_to_string(&as_py).must();
+    let parsed: Value = serde_json::from_str(&raw).must();
     assert_eq!(parsed["nbformat"], 4);
     assert_eq!(parsed["cells"][0]["cell_type"], "code");
 
@@ -183,7 +183,7 @@ fn notebook_format_overrides_extension() {
                "cells": [{"cell_type": "code", "source": "y = 2\n"}]}),
     );
     assert!(!err, "{text}");
-    let raw = std::fs::read_to_string(&as_ipynb).unwrap();
+    let raw = std::fs::read_to_string(&as_ipynb).must();
     assert!(!raw.trim_start().starts_with('{'), "not JSON: {raw}");
     assert!(raw.contains("import marimo"), "{raw}");
     assert!(raw.contains("@app.cell"), "{raw}");
@@ -197,7 +197,7 @@ fn notebook_format_overrides_extension() {
 #[test]
 fn create_with_pep723_header_emits_block() {
     let dir = temp_dir("pep723-create");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     let target = dir.join("app.py");
     let (err, text, sc) = server.call(
         "notebook_create",
@@ -208,7 +208,7 @@ fn create_with_pep723_header_emits_block() {
     );
     assert!(!err, "{text}");
     assert_eq!(sc["cell_count"], 1);
-    let raw = std::fs::read_to_string(&target).unwrap();
+    let raw = std::fs::read_to_string(&target).must();
     assert!(
         raw.starts_with(
             "# /// script\n# requires-python = \">=3.12\"\n\
@@ -230,7 +230,7 @@ fn create_with_pep723_header_emits_block() {
                "cells": [{"cell_type": "code", "source": "x = 1\n"}]}),
     );
     assert!(!err, "{text}");
-    let plain_raw = std::fs::read_to_string(&plain).unwrap();
+    let plain_raw = std::fs::read_to_string(&plain).must();
     assert!(plain_raw.starts_with("import marimo\n"), "{plain_raw}");
     assert!(!plain_raw.contains("# ///"), "{plain_raw}");
 }
@@ -240,7 +240,7 @@ fn create_with_pep723_header_emits_block() {
 #[test]
 fn pep723_args_reject_non_marimo_targets() {
     let dir = temp_dir("pep723-reject");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
 
     let (err, text, _) = server.call(
         "notebook_create",
@@ -267,7 +267,7 @@ fn pep723_args_reject_non_marimo_targets() {
 #[test]
 fn pep723_header_matches_marimos_serializer() {
     let dir = temp_dir("pep723-oracle");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     let target = dir.join("app.py");
     let (err, text, _) = server.call(
         "notebook_create",
@@ -294,25 +294,27 @@ text = open(path).read()
 assert text.startswith(block + "\n\nimport marimo"), text[:200]
 print("ok")
 "#;
-    let report = run_python(&python, CHECK, &[target.to_str().unwrap()]);
+    let report = run_python(&python, CHECK, &[target.to_str().must()]);
     assert!(report.contains("ok"), "{report}");
 }
 
-/// `source_revision` turns a conversion into a move: the target is written
-/// and verified, then the source is deleted. A stale revision refuses the
-/// whole create before anything is written — neither file changes.
+/// `source_revision` relocates a same-format notebook byte-for-byte. A
+/// stale revision refuses the whole create before anything is written, and a
+/// cross-format conversion is not a move: its bytes differ, so the source is
+/// kept and the answer says why.
 #[test]
-fn from_path_with_source_revision_is_a_move() {
+fn from_path_with_source_revision_is_a_byte_exact_move() {
     let dir = temp_dir("convert-move");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     let source = dir.join("src.ipynb");
-    std::fs::copy("tests/data/nbformat_empty.ipynb", &source).unwrap();
+    std::fs::copy("tests/data/nbformat_empty.ipynb", &source).must();
+    let original = std::fs::read(&source).must();
     let (err, text, read) = server.call("notebook_read", json!({"path": source, "format": "json"}));
     assert!(!err, "{text}");
-    let revision = read["revision"].as_str().unwrap().to_string();
+    let revision = read["revision"].as_str().must().to_string();
 
     // A stale source revision refuses the create: no target, source intact.
-    let stale = dir.join("stale.md");
+    let stale = dir.join("stale.ipynb");
     let (err, _, refused) = server.call(
         "notebook_create",
         json!({"path": stale, "from_path": source, "source_revision": "0000000000000000", "format": "json"}),
@@ -321,8 +323,23 @@ fn from_path_with_source_revision_is_a_move() {
     assert!(!stale.exists(), "a refused move must not write the target");
     assert!(source.exists(), "a refused move must keep the source");
 
-    // The clean move: target written, source gone, the answer says so.
-    let target = dir.join("out.md");
+    // A conversion is not a move: the source survives with a note.
+    let exported = dir.join("out.md");
+    let (err, text, created) = server.call(
+        "notebook_create",
+        json!({"path": exported, "from_path": source, "source_revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(created["source_removed"], false, "{created}");
+    assert!(exported.exists(), "the converted target stands");
+    assert!(source.exists(), "a conversion keeps the source");
+    assert!(
+        created["note"].as_str().must().contains("conversion"),
+        "{created}"
+    );
+
+    // The clean relocation: bytes copied unchanged, source gone.
+    let target = dir.join("out.ipynb");
     let (err, text, created) = server.call(
         "notebook_create",
         json!({"path": target, "from_path": source, "source_revision": revision, "format": "json"}),
@@ -331,6 +348,7 @@ fn from_path_with_source_revision_is_a_move() {
     assert_eq!(created["source_removed"], true, "{created}");
     assert!(target.exists(), "the target stands");
     assert!(!source.exists(), "the move removes the source");
+    assert_eq!(std::fs::read(&target).must(), original, "byte-exact move");
 
     // source_revision without from_path is a caller error.
     let (err, _, _) = server.call(
@@ -338,6 +356,35 @@ fn from_path_with_source_revision_is_a_move() {
         json!({"path": dir.join("x.ipynb"), "cells": [], "source_revision": revision}),
     );
     assert!(err, "source_revision requires from_path");
+}
+
+/// D16: a non-canonical `.ipynb` (two-space indent, unsorted keys, no
+/// trailing newline, a single-string source) relocates with identical bytes;
+/// the parse+serialize path would normalize it.
+#[test]
+fn byte_exact_relocation_keeps_a_noncanonical_notebook() {
+    let dir = temp_dir("convert-move-noncanonical");
+    let source = dir.join("src.ipynb");
+    std::fs::copy("tests/data/noncanonical.ipynb", &source).must();
+    let original = std::fs::read(&source).must();
+    let mut server = Server::start(BIN, &[]);
+    let (_, _, read) = server.call("notebook_read", json!({"path": source, "format": "json"}));
+    let revision = read["revision"].as_str().must().to_string();
+
+    let target = dir.join("dst.ipynb");
+    let (err, text, created) = server.call(
+        "notebook_create",
+        json!({"path": target, "from_path": source, "source_revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(created["source_removed"], true, "{created}");
+    assert_eq!(created["cell_count"], 1, "{created}");
+    assert_eq!(
+        std::fs::read(&target).must(),
+        original,
+        "the bytes are identical, not reserialized"
+    );
+    assert!(!source.exists());
 }
 
 /// A move whose removal fails keeps the target and says so, never failing
@@ -349,22 +396,22 @@ fn a_move_that_cannot_remove_the_source_says_so() {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = temp_dir("convert-move-note");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     let locked = dir.join("locked");
-    std::fs::create_dir(&locked).unwrap();
+    std::fs::create_dir(&locked).must();
     let source = locked.join("src.ipynb");
-    std::fs::copy("tests/data/nbformat_empty.ipynb", &source).unwrap();
+    std::fs::copy("tests/data/nbformat_empty.ipynb", &source).must();
     let (err, text, read) = server.call("notebook_read", json!({"path": source, "format": "json"}));
     assert!(!err, "{text}");
-    let revision = read["revision"].as_str().unwrap().to_string();
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let revision = read["revision"].as_str().must().to_string();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).must();
 
-    let target = dir.join("out.md");
+    let target = dir.join("out.ipynb");
     let (err, text, created) = server.call(
         "notebook_create",
         json!({"path": target, "from_path": source, "source_revision": revision, "format": "json"}),
     );
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).must();
 
     assert!(!err, "the created target is not an error: {text}");
     assert!(target.exists(), "the target stands");
@@ -372,4 +419,29 @@ fn a_move_that_cannot_remove_the_source_says_so() {
     assert_eq!(created["source_removed"], false, "{created}");
     let note = created["note"].as_str().unwrap_or_default();
     assert!(note.contains("could not be removed"), "{created}");
+}
+
+/// N2: a byte-exact relocation into a directory that does not exist creates
+/// the target parent, exactly like the create/convert path.
+#[test]
+fn byte_exact_relocation_creates_the_target_directory() {
+    let dir = temp_dir("move-nested");
+    let source = dir.join("src.ipynb");
+    std::fs::copy("tests/data/nbformat_empty.ipynb", &source).must();
+    let original = std::fs::read(&source).must();
+    let target = dir.join("fresh").join("nested").join("dst.ipynb");
+    let mut server = Server::start(BIN, &[]);
+    let (_, _, read) = server.call("notebook_read", json!({"path": source, "format": "json"}));
+    let revision = read["revision"].as_str().must().to_string();
+
+    let (err, text, created) = server.call(
+        "notebook_create",
+        json!({"path": target, "from_path": source, "source_revision": revision,
+               "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(created["source_removed"], true, "{created}");
+    assert!(target.exists(), "the target parent was created");
+    assert!(!source.exists());
+    assert_eq!(std::fs::read(&target).must(), original, "byte-exact");
 }

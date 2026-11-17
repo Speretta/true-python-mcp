@@ -465,20 +465,27 @@ def load_context7(dirpath):
 
 
 def op_peaks(runs):
-    """Per-op per-call peak RSS (CLI stacks) -> (nb binary, with kernel).
+    """Per-op per-call peak RSS -> (process, tree).
 
-    Values are medians of the per-run peaks the driver captured from
-    /proc/<pid>/status while each `nb` invocation ran; MCP stacks have no
-    per-call peaks and simply contribute nothing.
+    Values are medians of the per-run peaks the driver captured while each
+    call ran. For the CLI that is the fresh `nb` process's VmHWM; for a
+    resident MCP server it is the max sampled VmRSS of the server process
+    during the call (baseline included). Runs recorded before the unified
+    probe carry the legacy `peak_nb_rss_bytes` name; those are still read
+    so an older result batch renders instead of crashing.
     """
-    nb, tree = {}, {}
+    proc, tree = {}, {}
     for _, r in runs:
         for e in (r.get("_ops") or {}).get("op_results", []):
-            if e.get("peak_nb_rss_bytes") is not None:
-                nb.setdefault(e["label"], []).append(e["peak_nb_rss_bytes"])
-            if e.get("peak_tree_rss_bytes") is not None:
-                tree.setdefault(e["label"], []).append(e["peak_tree_rss_bytes"])
-    return ({k: median(v) for k, v in nb.items()},
+            p = e.get("peak_process_rss_bytes")
+            if p is None:
+                p = e.get("peak_nb_rss_bytes")
+            t = e.get("peak_tree_rss_bytes")
+            if p is not None:
+                proc.setdefault(e["label"], []).append(p)
+            if t is not None:
+                tree.setdefault(e["label"], []).append(t)
+    return ({k: median(v) for k, v in proc.items()},
             {k: median(v) for k, v in tree.items()})
 
 
@@ -686,18 +693,21 @@ def measured_section(results, ctx7=""):
     lines.append("| Server | Category | Idle RAM (cgroup) | After the full "
                  "profile (cgroup) | After + docs (cgroup) | Idle RAM (RSS "
                  "sum) | Processes idle/after | Ready in | Image size | "
-                 "Per-call peak RSS (nb / with kernel) | Runs |")
+                 "Peak RSS while serving one call (process / tree) | Runs |")
     lines.append("|---|---|---|---|---|---|---|---|---|---|---|")
     cli_present = False
     for stack in present:
         a = aggregate(results[stack])
         ready = f"{a['ready_ms'] / 1000:.1f} s" if a["ready_ms"] else "n/a"
         img = f"{a['image_mb'] / 1024 / 1024:.0f} MB" if a["image_mb"] else "n/a"
-        nb_by_op, tree_by_op = op_peaks(results[stack])
-        nb_peak, tree_peak = median(list(nb_by_op.values())), \
+        proc_by_op, tree_by_op = op_peaks(results[stack])
+        proc_peak, tree_peak = median(list(proc_by_op.values())), \
             median(list(tree_by_op.values()))
-        peaks = "—" if nb_peak is None and tree_peak is None else \
-            f"{mib(nb_peak)} / {mib(tree_peak)} MiB"
+        # "not measured" is not the "—" glyph: the latter means the stack has
+        # no such value by design, while this column exists for every stack
+        # and an older result batch simply predates the per-call probe.
+        peaks = "not measured" if proc_peak is None and tree_peak is None \
+            else f"{mib(proc_peak)} / {mib(tree_peak)} MiB"
         mem = mib_cell
         if stack in CLI_STACKS:
             cli_present = True
@@ -738,6 +748,15 @@ def measured_section(results, ctx7=""):
                      "memory win. Its real per-call cost is the peak-RSS "
                      "column and the per-call table below; its Ready figure "
                      "is the first `nb` spawn (there is no handshake).")
+    lines.append("")
+    lines.append("**Peak RSS while serving one call** is the peak memory of "
+                 "the process serving the call and of its whole call tree. "
+                 "For the CLI row that process is a fresh `nb` per call, so "
+                 "its VmHWM is exact; for a resident MCP server it is the "
+                 "server process sampled from the host `/proc` during the "
+                 "call, so the number includes the idle baseline listed in "
+                 "the Idle RAM columns. `not measured` means those runs "
+                 "predate the per-call probe; it is never an estimate.")
     lines.append("")
 
     # ---- component breakdown ----
@@ -839,22 +858,25 @@ def measured_section(results, ctx7=""):
                      "which is where the kernel `nb execute` spawns shows "
                      "up. Medians of the per-run peaks; calls per op counts "
                      "shell invocations (1 per operation unless the variant "
-                     "retries).")
+                     "retries). The same probe now runs for every MCP stack; "
+                     "those numbers are in the headline table, where a "
+                     "resident server's process peak includes its idle "
+                     "baseline.")
         lines.append("")
-        lines.append("| Operation | nb binary peak | with kernel | calls "
-                     "per op |")
+        lines.append("| Operation | process peak (`nb`) | with kernel (tree) "
+                     "| calls per op |")
         lines.append("|---|---|---|---|")
         for stack in present:
             if stack not in CLI_STACKS:
                 continue
-            nb_by_op, tree_by_op = op_peaks(results[stack])
+            proc_by_op, tree_by_op = op_peaks(results[stack])
             for op in OP_ORDER:
-                if op not in nb_by_op and op not in tree_by_op:
+                if op not in proc_by_op and op not in tree_by_op:
                     continue
                 calls = op_calls(results[stack], op)
                 lines.append(
                     f"| **{op}** ({LINKS[stack][0]}) "
-                    f"| {mib_cell(nb_by_op.get(op))} "
+                    f"| {mib_cell(proc_by_op.get(op))} "
                     f"| {mib_cell(tree_by_op.get(op))} "
                     f"| {calls if calls is not None else '—'} |")
         lines.append("")

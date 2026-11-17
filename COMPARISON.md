@@ -385,7 +385,7 @@ What the pilot runs showed (the render-generated table under Measured results ca
 - **tpmcp** refused, identically at 0 s and 10 s: the revision is a content hash, not a timestamp, so a pause changes nothing. The stale `cell_edit` answered (run1 `ops.json`):
 
   ```
-  revision conflict for /work/bench.ipynb: expected 86b8968026948473, file is now at e1b8ba2ec4183d3e; re-read the file and retry with its current revision
+  revision conflict for /work/bench.ipynb: expected b3:86b8968026948473, file is now at b3:e1b8ba2ec4183d3e; re-read the file and retry with its current revision
   ```
 
 - **block/mcp-jupyter** refused with a change-detection guard its README does not advertise. We credit it explicitly. Verbatim (run1 `ops.json`):
@@ -498,12 +498,12 @@ The table collects the structural facts: category, who maintains each project, u
 
 Prerequisites and process shapes are from the projects' READMEs and docs as quoted in the paragraphs below, and from the process lists our runs captured. Adoption figures are GitHub stars and PyPI downloads as of 2026-10-15 (re-checked 2026-10-16 for the three new stacks, where noted).
 
-**tpmcp** exposes 15 tools (plus 6 file tools with `--file-tools`) answering in markdown or JSON. Every read returns a revision code; every write must send it back, and a stale write is refused with the new revision. Edits return the diff of what changed, and ruff lint/format is compiled in. The full `cell_edit` response from our run1 audit (musl release build, 2026-10-15):
+**tpmcp** exposes 17 tools (plus 6 file tools with `--file-tools`) answering in markdown or JSON. Every read returns a revision code; every notebook, cell and analysis write must send it back (the file tools take it optionally), and a stale write is refused with the new revision. Edits return the diff of what changed, and ruff lint/format is compiled in. The full `cell_edit` response from our run1 audit (musl release build, 2026-10-15):
 
 ````text
 edited cell 4
 path: /work/bench.ipynb
-revision: b7893d5f20ae8acc
+revision: b3:b7893d5f20ae8acc
 
 ```diff
 -greeting = "hello bench"

@@ -10,7 +10,8 @@
 
 use std::collections::HashSet;
 
-use super::{Kind, MarimoNotebook, check, create, markdown, scope};
+use super::parse::markdown;
+use super::{Kind, MarimoNotebook, check, create, scope};
 
 /// One lint pass's policy for a marimo file: the per-cell bodies and the
 /// provided-name set the file carries.

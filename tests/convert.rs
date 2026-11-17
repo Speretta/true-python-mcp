@@ -2,15 +2,15 @@
 //! passthrough fields, and the warnings that disclose everything a
 //! conversion leaves behind.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
-mod common;
+use tpmcp_test_support::{
+    CLEAN_WITH_MARKDOWN, CONVERT_CHECK, Must, Server, ground_truth_python, run_python, temp_dir,
+    warnings_of,
+};
+
+const BIN: &str = env!("CARGO_BIN_EXE_tpmcp");
 
 use std::path::PathBuf;
 
-use common::server::Server;
-use common::{
-    CLEAN_WITH_MARKDOWN, CONVERT_CHECK, ground_truth_python, run_python, temp_dir, warnings_of,
-};
 use serde_json::{Value, json};
 
 /// Ground truth: nbformat itself validates the file.
@@ -73,11 +73,11 @@ fn corpus(directory: &str, extension: &str) -> Vec<PathBuf> {
             paths.push(entry.to_path_buf());
         }
     };
-    for entry in std::fs::read_dir(directory).unwrap() {
-        let path = entry.unwrap().path();
+    for entry in std::fs::read_dir(directory).must() {
+        let path = entry.must().path();
         if path.is_dir() {
-            for nested in std::fs::read_dir(&path).unwrap() {
-                collect(&nested.unwrap().path());
+            for nested in std::fs::read_dir(&path).must() {
+                collect(&nested.must().path());
             }
         } else {
             collect(&path);
@@ -98,9 +98,9 @@ fn corpus(directory: &str, extension: &str) -> Vec<PathBuf> {
 #[test]
 fn marimo_corpus_converts_to_jupyter_and_reopens() {
     let dir = temp_dir("convert-sweep-marimo");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     for source in corpus("tests/data/marimo", "py") {
-        let name = source.file_stem().unwrap().to_string_lossy().into_owned();
+        let name = source.file_stem().must().to_string_lossy().into_owned();
         let target = dir.join(format!("from_{name}.ipynb"));
         let (err, text, created) = server.call(
             "notebook_create",
@@ -143,9 +143,9 @@ fn jupyter_corpus_converts_to_marimo_and_reopens() {
     let Some(python) = ground_truth_python() else {
         return;
     };
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     for source in corpus("tests/data", "ipynb") {
-        let name = source.file_stem().unwrap().to_string_lossy().into_owned();
+        let name = source.file_stem().must().to_string_lossy().into_owned();
         let target = dir.join(format!("from_{name}.py"));
         let (err, text, created) = server.call(
             "notebook_create",
@@ -159,14 +159,14 @@ fn jupyter_corpus_converts_to_marimo_and_reopens() {
         let (err, text, read) =
             server.call("notebook_read", json!({"path": target, "format": "json"}));
         assert!(!err, "{target:?}: {text}");
-        let expected = created["cell_count"].as_u64().unwrap() + u64::from(scaffolded);
+        let expected = created["cell_count"].as_u64().must() + u64::from(scaffolded);
         assert_eq!(
             read["cell_count"].as_u64(),
             Some(expected),
             "{name}: converted cells (+ the disclosed mo scaffold) all reopen"
         );
 
-        let report = run_python(&python, CONVERT_CHECK, &[target.to_str().unwrap()]);
+        let report = run_python(&python, CONVERT_CHECK, &[target.to_str().must()]);
         assert!(report.contains("failed:0"), "{name}: {report}");
 
         let again = dir.join(format!("again_{name}.py"));
@@ -188,8 +188,8 @@ fn jupyter_corpus_converts_to_marimo_and_reopens() {
 fn mo_scaffold_is_added_once_and_only_when_needed() {
     let dir = temp_dir("scaffold");
     let source = dir.join("clean.ipynb");
-    std::fs::write(&source, CLEAN_WITH_MARKDOWN).unwrap();
-    let mut server = Server::start(&[]);
+    std::fs::write(&source, CLEAN_WITH_MARKDOWN).must();
+    let mut server = Server::start(BIN, &[]);
 
     let once = dir.join("once.py");
     let (err, text, _) = server.call(
@@ -197,7 +197,7 @@ fn mo_scaffold_is_added_once_and_only_when_needed() {
         json!({"path": once, "from_path": source, "format": "json"}),
     );
     assert!(!err, "{text}");
-    let raw = std::fs::read_to_string(&once).unwrap();
+    let raw = std::fs::read_to_string(&once).must();
     assert_eq!(raw.matches("import marimo as mo").count(), 1, "{raw}");
 
     // marimo -> marimo of the scaffolded file: mo is defined, no second one.
@@ -213,7 +213,7 @@ fn mo_scaffold_is_added_once_and_only_when_needed() {
             .any(|warning| warning.contains("import marimo as mo")),
         "{created}"
     );
-    let raw = std::fs::read_to_string(&twice).unwrap();
+    let raw = std::fs::read_to_string(&twice).must();
     assert_eq!(raw.matches("import marimo as mo").count(), 1, "{raw}");
 
     // A marimo fixture that brings its own mo definition converts as-is.
@@ -239,8 +239,8 @@ fn mo_scaffold_is_added_once_and_only_when_needed() {
 fn same_format_conversion_preserves_passthrough_fields() {
     let dir = temp_dir("convert-same");
     let source = dir.join("rich.ipynb");
-    std::fs::write(&source, RICH).unwrap();
-    let mut server = Server::start(&[]);
+    std::fs::write(&source, RICH).must();
+    let mut server = Server::start(BIN, &[]);
     let target = dir.join("copy.ipynb");
     let (err, text, created) = server.call(
         "notebook_create",
@@ -249,17 +249,17 @@ fn same_format_conversion_preserves_passthrough_fields() {
     assert!(!err, "{text}");
     assert!(warnings_of(&created).is_empty(), "{created}");
 
-    let copy: Value = serde_json::from_str(&std::fs::read_to_string(&target).unwrap()).unwrap();
+    let copy: Value = serde_json::from_str(&std::fs::read_to_string(&target).must()).must();
     let code = &copy["cells"][0];
     assert_eq!(code["execution_count"], 7);
     assert_eq!(code["id"], "r1");
-    assert_eq!(code["outputs"].as_array().unwrap().len(), 2);
+    assert_eq!(code["outputs"].as_array().must().len(), 2);
     assert_eq!(code["metadata"]["tags"][0], "important");
     assert!(copy["cells"][1]["attachments"]["image.png"].is_object());
     assert_eq!(copy["metadata"]["kernelspec"]["name"], "python3");
 
     if let Some(python) = ground_truth_python() {
-        let report = run_python(&python, NB_VALIDATE, &[target.to_str().unwrap()]);
+        let report = run_python(&python, NB_VALIDATE, &[target.to_str().must()]);
         assert!(report.contains("valid:"), "{report}");
     }
 }
@@ -270,11 +270,11 @@ fn same_format_conversion_preserves_passthrough_fields() {
 #[test]
 fn conversion_warnings_cover_the_silent_classes() {
     let dir = temp_dir("convert-warnings");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
 
     // marimo literals: App configuration + a comment outside cells.
     let literal_source = dir.join("literals.py");
-    std::fs::write(&literal_source, MARIMO_WITH_LITERALS).unwrap();
+    std::fs::write(&literal_source, MARIMO_WITH_LITERALS).must();
     let (err, text, created) = server.call(
         "notebook_create",
         json!({"path": dir.join("literals.ipynb"), "from_path": literal_source, "format": "json"}),
@@ -296,7 +296,7 @@ fn conversion_warnings_cover_the_silent_classes() {
 
     // Jupyter metadata layers on the way to marimo.
     let rich = dir.join("rich.ipynb");
-    std::fs::write(&rich, RICH).unwrap();
+    std::fs::write(&rich, RICH).must();
     let (err, text, created) = server.call(
         "notebook_create",
         json!({"path": dir.join("rich.py"), "from_path": rich, "format": "json"}),
@@ -331,7 +331,7 @@ fn conversion_warnings_cover_the_silent_classes() {
 #[test]
 fn pep723_header_is_not_stray_content() {
     let dir = temp_dir("convert-pep723");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     let source = dir.join("pep723.py");
     std::fs::write(
         &source,
@@ -356,7 +356,7 @@ if __name__ == "__main__":
     app.run()
 "#,
     )
-    .unwrap();
+    .must();
 
     let (err, text, created) = server.call(
         "notebook_create",

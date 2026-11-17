@@ -8,10 +8,8 @@
 //! cache lives (`thread_local!`), so the second and later calls genuinely reuse
 //! or evict the database rather than starting cold.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
-mod common;
+use tpmcp_test_support::{Must, fail, temp_dir};
 
-use common::temp_dir;
 use tpmcp::docs::resolve_symbol;
 use tpmcp::ty;
 
@@ -31,16 +29,16 @@ fn codes(diagnostics: &[tpmcp::ruff::Diagnostic]) -> Vec<String> {
 fn edit_then_recheck_reads_fresh_bytes() {
     let dir = temp_dir("ty-cache-edit");
     let path = dir.join("mod.py");
-    std::fs::write(&path, "x: int = 1\n").unwrap();
-    assert!(ty::check_path(&path).unwrap().is_empty());
-    std::fs::write(&path, "x: int = \"oops\"\n").unwrap();
-    let diagnostics = ty::check_path(&path).unwrap();
+    std::fs::write(&path, "x: int = 1\n").must();
+    assert!(ty::check_path(&path).must().is_empty());
+    std::fs::write(&path, "x: int = \"oops\"\n").must();
+    let diagnostics = ty::check_path(&path).must();
     assert_eq!(
         codes(&diagnostics),
         vec!["invalid-assignment".to_string()],
         "a cached-database check must read the file's fresh bytes"
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }
 
 /// More distinct roots than the per-thread slot cap forces least-recently-used
@@ -54,15 +52,15 @@ fn eviction_across_roots_stays_correct() {
     let mut roots = Vec::with_capacity(ROOTS);
     for i in 0..ROOTS {
         let root = dir.join(format!("root{i}"));
-        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&root).must();
         let path = root.join("mod.py");
-        std::fs::write(&path, format!("x: int = \"val{i}\"\n")).unwrap();
+        std::fs::write(&path, format!("x: int = \"val{i}\"\n")).must();
         roots.push(path);
     }
 
     for _pass in 0..2 {
         for (i, path) in roots.iter().enumerate() {
-            let diagnostics = ty::check_path(path).unwrap();
+            let diagnostics = ty::check_path(path).must();
             assert_eq!(codes(&diagnostics), vec!["invalid-assignment"], "root {i}");
             assert!(
                 diagnostics[0].message.contains(&format!("val{i}")),
@@ -71,7 +69,7 @@ fn eviction_across_roots_stays_correct() {
             );
         }
     }
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }
 
 /// A check warms the shared database for its root, then a docs lookup on the
@@ -84,14 +82,14 @@ fn docs_shares_warm_database_with_check() {
         dir.join("mymod.py"),
         "def add(a: int, b: int) -> int:\n    return a + b\n",
     )
-    .unwrap();
+    .must();
 
-    assert!(ty::check_path(&dir.join("mymod.py")).unwrap().is_empty());
+    assert!(ty::check_path(&dir.join("mymod.py")).must().is_empty());
 
-    let symbol = resolve_symbol("mymod.add", Some(&dir)).unwrap();
+    let symbol = resolve_symbol("mymod.add", Some(&dir)).must();
     assert_eq!(symbol.resolved_name, "add");
     assert_eq!(symbol.kind, "function");
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }
 
 /// A deeply-nested file checked first leaves its database (holding the deep
@@ -116,31 +114,31 @@ fn deep_check_then_eviction_does_not_crash() {
             .max(2);
         let dir = temp_dir("deep-evict");
         let deep = dir.join("deep.py");
-        std::fs::write(&deep, format!("x = {}1\n", "1+".repeat(terms - 1))).unwrap();
+        std::fs::write(&deep, format!("x = {}1\n", "1+".repeat(terms - 1))).must();
         eprintln!("stage: deep check ({terms} terms)");
-        let _ = ty::check_path(&deep).unwrap();
+        let _ = ty::check_path(&deep).must();
         eprintln!("stage: deep check done, forcing eviction");
         // Four other roots push the cache past its cap, evicting (and dropping)
         // the deep database as the least-recently-used slot.
         for i in 0..4 {
             let root = dir.join(format!("other{i}"));
-            std::fs::create_dir_all(&root).unwrap();
-            std::fs::write(root.join("mod.py"), format!("y{i}: int = 1\n")).unwrap();
-            let _ = ty::check_path(&root.join("mod.py")).unwrap();
+            std::fs::create_dir_all(&root).must();
+            std::fs::write(root.join("mod.py"), format!("y{i}: int = 1\n")).must();
+            let _ = ty::check_path(&root.join("mod.py")).must();
         }
         eprintln!("stage: eviction done");
         let _ = std::fs::remove_dir_all(&dir);
         eprintln!("deep-evict child survived {terms} terms");
         return;
     }
-    let exe = std::env::current_exe().unwrap();
+    let exe = std::env::current_exe().must();
     let output = std::process::Command::new(exe)
         .arg("--exact")
         .arg("deep_check_then_eviction_does_not_crash")
         .arg("--nocapture")
         .env(CHILD_ENV, "1")
         .output()
-        .unwrap_or_else(|error| panic!("spawn deep-evict child: {error}"));
+        .unwrap_or_else(|error| fail(format!("spawn deep-evict child: {error}")));
     assert!(
         output.status.success(),
         "deep-evict child died (exit {:?}); stderr:\n{}",

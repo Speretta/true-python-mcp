@@ -56,19 +56,52 @@ use crate::error::Error;
 /// serializing tpmcp's mutations of the same file across concurrent tool
 /// calls *and* concurrent tpmcp processes.
 pub fn with_file_lock<T>(path: &Path, f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
-    let key = lock_key(path);
-    let mutex = mutex_for(&key);
-    // A poisoned mutex only means a previous holder panicked; the atomic
-    // write design keeps the file itself consistent, so keep going.
-    let _in_process = mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    // Start with a clean fingerprint: a previous flow that aborted between
+    with_file_locks(std::slice::from_ref(&path), f)
+}
+
+/// Run `f` while holding the locks for every path in `paths`. A mutation that
+/// touches two files (a move locks the source it removes and the dest it
+/// writes) must hold both for the whole flow; a single-path lock would let a
+/// competing edit land on the source between the copy and the removal and be
+/// silently deleted.
+///
+/// Keys are sorted before acquisition, so every caller that locks one pair
+/// takes the same global order and two moves in opposite argument order
+/// cannot deadlock. Duplicate keys are collapsed: a caller that names one
+/// file twice takes its lock once.
+pub fn with_file_locks<T>(
+    paths: &[&Path],
+    f: impl FnOnce() -> Result<T, Error>,
+) -> Result<T, Error> {
+    let mut keys: Vec<PathBuf> = paths.iter().map(|path| lock_key(path)).collect();
+    keys.sort_unstable();
+    keys.dedup();
+
+    // In-process mutexes first, in the same sorted order as the OS locks.
+    let mutexes: Vec<Arc<Mutex<()>>> = keys.iter().map(|key| mutex_for(key)).collect();
+    let _in_process: Vec<_> = mutexes
+        .iter()
+        .map(|mutex| {
+            // A poisoned mutex only means a previous holder panicked; the
+            // atomic write design keeps the file itself consistent.
+            mutex
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        })
+        .collect();
+    // Start with clean fingerprints: a previous flow that aborted between
     // verify and write must not leak its stamp into this flow's pre-rename
-    // recheck. Cleared under the mutex, so only the lock holder can clear.
-    clear_stamp(&key);
-    let mut os_lock = open_lock_file(&key).map(fd_lock::RwLock::new);
-    let _cross_process = os_lock.as_mut().and_then(write_lock);
+    // recheck. Cleared under the mutexes, so only the holder can clear. The
+    // stamp key deliberately does NOT follow the final symlink (see
+    // [`stamp_key`]), so clear by path, not by the lock key.
+    for path in paths {
+        clear_stamp(&stamp_key(path));
+    }
+    let mut os_locks: Vec<fd_lock::RwLock<File>> = keys
+        .iter()
+        .filter_map(|key| open_lock_file(key).map(fd_lock::RwLock::new))
+        .collect();
+    let _cross_process: Vec<_> = os_locks.iter_mut().filter_map(write_lock).collect();
     f()
 }
 
@@ -87,6 +120,11 @@ pub struct VerifiedStamp {
     /// then stays permissive.
     pub stat: Option<FileStat>,
     pub revision: String,
+    /// The file the path resolved to when the revision was verified. A
+    /// symlink retarget between verify and write changes the resolution; the
+    /// recheck refuses the write instead of treating the new target as a
+    /// fresh create.
+    pub target: PathBuf,
 }
 
 /// Record the fingerprint `read_verified` accepted for `key`.
@@ -151,6 +189,24 @@ pub fn lock_key(path: &Path) -> PathBuf {
     if let Ok(key) = std::fs::canonicalize(path) {
         return key;
     }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(parent) = std::fs::canonicalize(parent)
+    {
+        return parent.join(name);
+    }
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Key for the verified stamp: the caller's path with its parent resolved,
+/// WITHOUT following the final component.
+///
+/// [`lock_key`] canonicalizes the whole path, so a symlink retarget changes
+/// it. The stamp must stay findable after a retarget, otherwise the write
+/// looks up the new target, finds no stamp, and treats the flow as a create
+/// that needs no verification. Keying by the stable spelling (parent plus
+/// file name) keeps the stamp visible; the verified target stored inside it
+/// then catches the retarget itself.
+pub(crate) fn stamp_key(path: &Path) -> PathBuf {
     if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
         && let Ok(parent) = std::fs::canonicalize(parent)
     {
@@ -260,9 +316,9 @@ fn mutex_for(key: &Path) -> Arc<Mutex<()>> {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
 mod tests {
     use super::*;
+    use tpmcp_test_support::Must;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let unique = blake3::hash(tag.as_bytes()).to_hex()[..8].to_string();
@@ -271,7 +327,7 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&dir).must();
         dir
     }
 
@@ -279,8 +335,8 @@ mod tests {
     fn lock_key_unifies_spellings_of_one_file() {
         let dir = temp_dir("key");
         let file = dir.join("a.ipynb");
-        std::fs::write(&file, b"x").unwrap();
-        let canonical = std::fs::canonicalize(&dir).unwrap();
+        std::fs::write(&file, b"x").must();
+        let canonical = std::fs::canonicalize(&dir).must();
         // Existing file: canonical path, same as the parent-canonical form.
         assert_eq!(lock_key(&file), canonical.join("a.ipynb"));
         // Missing file: parent-canonical + file name, so two spellings of
@@ -289,14 +345,14 @@ mod tests {
         assert_eq!(lock_key(&missing), missing);
         let odd_spelling = canonical.join(".").join("future.ipynb");
         assert_eq!(lock_key(&odd_spelling), missing);
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).must();
     }
 
     #[test]
     fn file_lock_serializes_mutations() {
         let dir = temp_dir("serial");
         let path = dir.join("counter.txt");
-        std::fs::write(&path, b"0").unwrap();
+        std::fs::write(&path, b"0").must();
 
         let counter = Arc::new(Mutex::new(0));
         std::thread::scope(|scope| {
@@ -305,24 +361,21 @@ mod tests {
                 scope.spawn(move || {
                     for _ in 0..25 {
                         with_file_lock(path, || {
-                            let value: i32 = std::fs::read_to_string(path)
-                                .unwrap()
-                                .trim()
-                                .parse()
-                                .unwrap();
-                            *counter.lock().unwrap() += 1;
-                            std::fs::write(path, (value + 1).to_string()).unwrap();
+                            let value: i32 =
+                                std::fs::read_to_string(path).must().trim().parse().must();
+                            *counter.lock().must() += 1;
+                            std::fs::write(path, (value + 1).to_string()).must();
                             Ok(())
                         })
-                        .unwrap();
+                        .must();
                     }
                 });
             }
         });
 
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "100");
-        assert_eq!(*counter.lock().unwrap(), 100);
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).must(), "100");
+        assert_eq!(*counter.lock().must(), 100);
+        std::fs::remove_dir_all(&dir).must();
     }
 
     #[test]
@@ -332,16 +385,78 @@ mod tests {
         // try_write on a second handle of the same lock file must fail.
         let dir = temp_dir("oslock");
         let key = dir.join("nb.ipynb");
-        std::fs::write(&key, b"x").unwrap();
+        std::fs::write(&key, b"x").must();
         let canonical = lock_key(&key);
-        let first = open_lock_file(&canonical).expect("lock file opens");
-        let second = open_lock_file(&canonical).expect("lock file reopens");
+        let first = open_lock_file(&canonical).must_msg("lock file opens");
+        let second = open_lock_file(&canonical).must_msg("lock file reopens");
         let mut first = fd_lock::RwLock::new(first);
         let mut second = fd_lock::RwLock::new(second);
-        let _guard = first.write().unwrap();
+        let _guard = first.write().must();
         assert!(second.try_write().is_err(), "flock must exclude");
         drop(_guard);
         assert!(second.try_write().is_ok(), "released lock is takeable");
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).must();
+    }
+
+    /// `with_file_locks` sorts its keys, so two callers that name the same
+    /// pair in opposite argument orders take the locks in one global order
+    /// and cannot deadlock. The threads are detached and observed through a
+    /// flag: a regression fails the test instead of hanging the suite on the
+    /// scope join.
+    #[test]
+    fn multi_path_locks_use_one_deterministic_order() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::{Duration, Instant};
+
+        let dir = temp_dir("multi-order");
+        let a = dir.join("a.txt");
+        let b = dir.join("b.txt");
+        std::fs::write(&a, b"a").must();
+        std::fs::write(&b, b"b").must();
+        let a = std::sync::Arc::new(a);
+        let b = std::sync::Arc::new(b);
+        let both_done = std::sync::Arc::new(AtomicBool::new(false));
+
+        let (holding_tx, holding_rx) = std::sync::mpsc::channel();
+        let first = {
+            let (a, b) = (a.clone(), b.clone());
+            std::thread::spawn(move || {
+                with_file_locks(&[&a, &b], || {
+                    holding_tx.send(()).must();
+                    std::thread::sleep(Duration::from_millis(100));
+                    Ok(())
+                })
+                .must();
+            })
+        };
+        holding_rx
+            .recv_timeout(Duration::from_secs(5))
+            .must_msg("first flow acquires both locks");
+
+        let second = {
+            let (a, b, both_done) = (a.clone(), b.clone(), both_done.clone());
+            std::thread::spawn(move || {
+                // Reverse argument order: without the sort this waits on the
+                // key the first flow holds second, while still holding the
+                // key the first flow waits for.
+                with_file_locks(&[&b, &a], || {
+                    both_done.store(true, Ordering::SeqCst);
+                    Ok(())
+                })
+                .must();
+            })
+        };
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !both_done.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        first.join().must();
+        assert!(
+            both_done.load(Ordering::SeqCst),
+            "opposite argument orders must not deadlock; keys are sorted"
+        );
+        let _ = second.join();
+        std::fs::remove_dir_all(&dir).must();
     }
 }

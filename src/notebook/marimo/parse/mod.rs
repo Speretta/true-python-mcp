@@ -1,0 +1,15 @@
+//! The marimo source pipeline: structured parsing, the recovery scanner,
+//! indentation and markdown-cell wrappers.
+//!
+//! [`parse`] owns the whole-file parse, [`scan`] the line-based fallback for
+//! files with a tokenizer-level syntax error, [`indent`] the body re-indent on
+//! edit, and [`markdown`] the `mo.md(...)` wrapper.
+
+pub(crate) mod indent;
+pub(crate) mod markdown;
+
+mod document;
+mod scan;
+
+pub use document::is_marimo;
+pub(crate) use document::{guarded_drop, parse};

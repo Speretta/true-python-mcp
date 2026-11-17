@@ -21,7 +21,7 @@ The LLM sends:
 tpmcp answers:
 ````markdown
 notebook: examples/demo/plan.py
-revision: 80b86cd3d49ef040
+revision: b3:80b86cd3d49ef040
 cells: 4 (3 code, 1 markdown) · marimo 0.25.1
 
 ### [0] markdown · 3 lines
@@ -60,16 +60,16 @@ The LLM sends:
     "cell": 0,
     "old_string": "# Sales plan",
     "new_string": "# Revenue plan",
-    "revision": "80b86cd3d49ef040"
+    "revision": "b3:80b86cd3d49ef040"
   }
 }
 ````
 
 tpmcp answers:
 ````markdown
-edited cell 0
+edited cell 0 (0-based)
 path: examples/demo/plan.py
-revision: 26b329bf8de08218
+revision: b3:26b329bf8de08218
 
 ```diff
 -# Sales plan

@@ -6,13 +6,8 @@
 //! typeshed stdlib + the site-packages of the environment discovered next to
 //! the checked file.
 
-pub(crate) mod cache;
-mod check;
-mod db;
-pub(crate) mod rules;
-mod settings;
-mod stdlib;
-pub(crate) mod worker;
+pub(crate) mod db;
+mod program;
 
 use std::path::Path;
 
@@ -20,9 +15,21 @@ use crate::error::Error;
 use crate::fs;
 use crate::ruff::Diagnostic;
 
-pub(crate) use db::DOCS_VIRTUAL_PATH;
 pub use db::TyDb;
-pub use settings::{PythonTarget, version_info};
+pub(crate) use db::{DOCS_VIRTUAL_PATH, cache, worker};
+pub use program::settings::{PythonTarget, version_info};
+pub(crate) use program::{check, rules};
+
+/// The source root for `path`: its parent, or `.` for a bare relative
+/// filename. `Path::parent` returns `Some("")` for `summary.py`, not `None`,
+/// and an empty path is not representable as a ty `SystemPath`, so a file in
+/// the workspace root used to fail with `path is not representable:` before
+/// the checker ran.
+pub fn source_root(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
 
 /// Type-checks `path` (`.py`/`.pyi`/`.ipynb`) by reading it once through
 /// [`crate::fs`] and handing those bytes to [`check_snapshot`]. Callers that
@@ -46,7 +53,7 @@ pub fn check_snapshot(path: &Path, snapshot: &fs::Snapshot) -> Result<Vec<Diagno
 /// [`check_snapshot`].
 ///
 /// The work runs on the sticky worker pinned to the file's tree (see
-/// [`worker`]): the thread-local database cache is then hit rather than
+/// `worker`): the thread-local database cache is then hit rather than
 /// rebuilt on whichever blocking-pool thread the call happens to land on.
 pub fn check_snapshot_with_python(
     path: &Path,

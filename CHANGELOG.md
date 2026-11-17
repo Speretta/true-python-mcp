@@ -3,6 +3,148 @@
 Notable changes, newest first. `scripts/release.sh` adds a section for each
 release.
 
+## [0.3.3] - 2026-11-12
+
+**Pre-1.0 surface release.** The patch number is a project decision, not a
+semver claim: this release carries breaking changes to the revision token,
+the Rust API and several tool answers. They are all listed under "Breaking
+changes" below, so a client or a crate consumer can find them in one place.
+
+### Breaking changes
+
+- Revisions are `b3:` tokens: every read and mutation returns `b3:` followed by
+  16 lowercase hex characters (BLAKE3 truncated to 64 bits). A legacy bare
+  16-hex token is still accepted, so an older client keeps working; a 64-hex
+  or `sha256:` value from a host read tool is rejected with the new
+  `foreign_revision` error naming the expected form and the tools that return
+  it, instead of a false "the file changed" conflict. A client that parses the
+  revision shape must accept the prefix.
+- The public `Error` enum gains `InvalidRevision`, `ForeignRevision` and
+  `Retargeted`. A downstream exhaustive `match` on `tpmcp::error::Error` must
+  add three arms; the `kind()` codes are `invalid_revision`,
+  `foreign_revision` and `retargeted`.
+- `Tpmcp::new` takes `ToolSet` (`Notebook` or `NotebookAndFiles`) instead of a
+  `file_tools: bool`.
+- `tools::apply_edit` takes `EditOptions` (`replace_all`, `context`,
+  `EditMode`) instead of three positional values.
+- `notebook::TypeDrop` gains the public `execution_count` field, and the
+  public `Notebook` trait gains `move_cells`; an external implementor must add
+  the method.
+- `cell_move` takes `from`/`to` as optional parameters (`cells` and the
+  `after_id`/`before_id` anchors are new); a caller that always sent both
+  keeps working.
+- `notebook_create(from_path, source_revision)` relocates a same-format
+  notebook byte-for-byte and deletes the source. A conversion to another
+  format is no longer treated as a move: its bytes differ, so the source is
+  kept and the answer reports `source_removed: false` with the reason.
+- `cell_delete` answers with the full restore payload (source plus id,
+  metadata, outputs, execution_count, attachments) instead of source and a
+  short extra list, and `cell_restore` is the tool that consumes it. The JSON
+  answer is the machine-usable payload; the markdown answer renders the
+  source, id, execution count, an outputs summary and the metadata object (or
+  its keys when large).
+- `cell_update` refuses a markdown/raw to code conversion that would drop
+  attachments unless `drop_attachments: true` is passed; the opt-in answer
+  reports the count. A conversion never loses the field silently.
+- `ruff_format` with `cells` formats only code cells: a selected markdown or
+  raw cell is skipped and reported in `skipped_non_code_cells`, and the
+  top-level status can be `skipped_non_code`.
+- `cell_edit`/`py_edit` reject an empty `old_string` (previously it could
+  rewrite every character boundary with `replace_all`).
+- `file_copy`/`file_move` refuse a source and dest that name the same file.
+- `cell_insert` refuses a marimo body that already starts with a block
+  wrapper (`@app.cell`, `@app.function`, `@app.class_definition`,
+  `with app.setup`); `notebook_check` flags a nested wrapper.
+
+### Added
+
+- `cell_restore` restores a deleted cell's full payload: Jupyter keeps source,
+  metadata, outputs, execution_count and attachments (markdown and raw cells),
+  reuses the deleted id when it is free and reports the fresh id otherwise;
+  marimo rebuilds an app code/markdown cell from the source and keeps the cell
+  name, so a named cell keeps its `def name()`.
+- `cell_duplicate` copies a cell after itself with a new id; outputs and the
+  execution count are copied only with `with_outputs: true`.
+- `cell_move` moves a block (`cells`) in one call, to a post-removal `to`
+  index or an `after_id`/`before_id` anchor, and returns the final range.
+- `ruff_format` takes a `cells` filter (0-based index or Jupyter id) and
+  formats selected code cells in isolation, so each is a standalone
+  `ruff format --check` fixed point.
+- `cell_set_source` reports old/new byte length, the trailing-newline change
+  and a first/last-line preview; it never adds a newline.
+- `notebook_create` with a same-format `source_revision` is a byte-exact
+  relocation, including non-canonical `.ipynb` layouts.
+- `notebook_check` reports `nested-block-wrapper` and `dead-inner-def` for a
+  marimo body that still carries its block header.
+- `--file-tools` help lists `file_delete` too, and a test pins the list.
+
+### Fixed
+
+- `file_move(a, a)` no longer deletes the file: the copy and move primitives
+  refuse a same-file pair.
+- `cell_edit`/`py_edit` reject an empty `old_string` before any write.
+- A move locks the source and the dest for the whole copy-then-remove flow,
+  so a concurrent source edit is never deleted unseen.
+- `delete` takes the stat fingerprint before reading, so an external replace
+  between read and stat cannot have the unverified new file deleted.
+- A symlink retarget no longer bypasses the verified stamp; the resolved
+  target is recorded and compared.
+- The pre-rename recheck of a binary copy compares raw bytes, not UTF-8.
+- `ty_check` accepts a bare relative filename at the workspace root.
+- A code cell that ran with no stored outputs reports its execution-count drop
+  on conversion to markdown.
+- A markdown/raw to code conversion no longer drops attachments by default:
+  the call is refused, and only `drop_attachments: true` proceeds.
+- marimo batch insert and batch type conversion keep their indexes when the
+  `mo` scaffold is inserted at index 0.
+- A marimo source that already carries a block wrapper is refused instead of
+  nested; `notebook_check` flags a hand-written one, and a not-found cell edit
+  shows the dedented body.
+- A per-cell format with nothing to change returns the current revision and
+  does not rewrite the file, so a no-op does not normalize a non-canonical
+  notebook.
+- An aborted flow's verified fingerprint is cleared under the stable stamp
+  key, so a symlinked path cannot carry it into the next flow and conflict on
+  an unrelated external change.
+- `read_bytes` stops at the 32 MiB cap plus one byte instead of buffering a
+  growing file whole; temp files use a random name and `create_new` (O_EXCL),
+  so a pre-created symlink is never followed; the parent directory is fsynced
+  after a rename on Unix (Windows crash durability of the rename is not
+  promised).
+- A marimo block cell (setup/function/class) is refused by `cell_duplicate`,
+  because its body-only source cannot be rebuilt as the same kind.
+- `cell_restore` keeps a named marimo app cell's name and `def name()`
+  wrapper instead of silently renaming it to `def _():`; a name already used
+  by another cell is refused, because a second `def name()` is a marimo
+  multiple-definitions error. A raw Jupyter cell's attachments are kept on
+  restore, like markdown's.
+- `notebook_create` with `source_revision` creates a missing target directory
+  before the byte-exact copy, matching the create/convert path instead of
+  failing with ENOENT.
+- The benchmark driver accepts a revision token at end-of-string, so a
+  response without a trailing newline still chains.
+
+### Changed
+
+- `cell_delete` and `cell_insert` descriptions now say what move, insert,
+  duplicate, delete and restore actually preserve; the marimo `cell_duplicate`
+  description names the multiple-definitions consequence of copying a cell
+  that defines names.
+- The 01/03/04/05/07/08 walkthroughs were re-run against 0.3.3: example 07
+  uses `notebook_search` and the `cells` delete argument, and the other five
+  show the current summaries and byte-diff lines.
+- The server instruction and README state the optional revision of the file
+  tools, the 32 MiB read cap and `file_delete`'s read-before-unlink behavior.
+- CI runs `cargo audit --deny warnings` (allowlist in `.cargo/audit.toml`),
+  declares `permissions: contents: read`, drops persisted checkout
+  credentials, and pins the uv installer, nextest tarballs and cargo-audit
+  with sha256 checks.
+- The comparison driver accepts the `b3:` revision token (it read the bare
+  16-hex body before), so the conflict scenarios still chain.
+- rmcp is 3.9.0. The zip 9 upgrade is blocked by the pinned ruff/ty train
+  (`zip ^8.0`); `RUSTSEC-2026-0367`/`0368`/`0369`/`0429` are allowlisted with
+  the evidence that no zip extraction runs on user input.
+
 ## [0.3.2] - 2026-10-31
 
 **Tool surface.** `cell_set_type`, `cell_set_metadata` and `cell_clear_outputs`

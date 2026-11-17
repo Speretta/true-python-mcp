@@ -4,16 +4,16 @@
 //! F1/F2/F3/F9/F10 (reports/06-correctness-audit.md, tests #1, #2, #3, #13,
 //! #14, #16).
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
+use tpmcp_test_support::{Must, Server, temp_dir};
 
-mod common;
+const BIN: &str = env!("CARGO_BIN_EXE_tpmcp");
 
+#[cfg(debug_assertions)]
 use std::path::Path;
 // Only the debug-only rename-gate test measures time.
 #[cfg(debug_assertions)]
 use std::time::{Duration, Instant};
 
-use common::{server::Server, temp_dir};
 use serde_json::json;
 use tpmcp::notebook::{Format, Notebook};
 
@@ -21,7 +21,7 @@ use tpmcp::notebook::{Format, Notebook};
 fn fixture_notebook(sources: &[&str]) -> String {
     let mut notebook = tpmcp::notebook::create(Format::Jupyter);
     for (index, source) in sources.iter().enumerate() {
-        notebook.insert(index, "code", source).unwrap();
+        notebook.insert(index, "code", source).must();
     }
     notebook.serialize()
 }
@@ -48,17 +48,17 @@ fn edit_through_symlink_keeps_link_and_updates_target() {
     let dir = temp_dir("symlink");
     let target = dir.join("real.ipynb");
     let link = dir.join("link.ipynb");
-    std::fs::write(&target, fixture_notebook(&["value = 1\n"])).unwrap();
+    std::fs::write(&target, fixture_notebook(&["value = 1\n"])).must();
     if std::os::unix::fs::symlink(&target, &link).is_err() {
         eprintln!("note: skipping, platform refuses symlink creation");
         return;
     }
 
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     // Reads follow the link...
     let (err, text, sc) = server.call("notebook_read", json!({"path": link, "format": "json"}));
     assert!(!err, "{text}");
-    let revision = sc["revision"].as_str().unwrap();
+    let revision = sc["revision"].as_str().must();
     // ...so writes must too.
     let (err, text, _) = server.call(
         "cell_edit",
@@ -69,17 +69,17 @@ fn edit_through_symlink_keeps_link_and_updates_target() {
 
     assert!(
         std::fs::symlink_metadata(&link)
-            .unwrap()
+            .must()
             .file_type()
             .is_symlink(),
         "edit must not replace the symlink with a regular file"
     );
-    let real = std::fs::read_to_string(&target).unwrap();
+    let real = std::fs::read_to_string(&target).must();
     assert!(
         real.contains("value = 2"),
         "target must get the edit: {real}"
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }
 
 /// Test #2 (F3): create-mode tools must refuse — with already_exists, not a
@@ -89,15 +89,15 @@ fn edit_through_symlink_keeps_link_and_updates_target() {
 fn create_refuses_existing_unreadable_file() {
     let dir = temp_dir("clobber");
     let binary = dir.join("blob.py");
-    std::fs::write(&binary, [0xff_u8, 0xfe, 0x62, 0x00]).unwrap();
+    std::fs::write(&binary, [0xff_u8, 0xfe, 0x62, 0x00]).must();
     let huge = dir.join("huge.ipynb");
     {
         // Sparse file: no disk blocks, but a length past the cap.
-        let file = std::fs::File::create(&huge).unwrap();
-        file.set_len(33 * 1024 * 1024).unwrap();
+        let file = std::fs::File::create(&huge).must();
+        file.set_len(33 * 1024 * 1024).must();
     }
 
-    let mut server = Server::start(&["--file-tools"]);
+    let mut server = Server::start(BIN, &["--file-tools"]);
     let (err, text, sc) = server.call(
         "py_write",
         json!({"path": binary, "content": "print('clobbered')\n"}),
@@ -119,9 +119,9 @@ fn create_refuses_existing_unreadable_file() {
     assert!(err && sc["error"] == "already_exists", "{sc}");
 
     // Both originals are untouched byte-for-byte.
-    assert_eq!(std::fs::read(&binary).unwrap(), [0xff_u8, 0xfe, 0x62, 0x00]);
-    assert_eq!(std::fs::metadata(&huge).unwrap().len(), 33 * 1024 * 1024);
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(std::fs::read(&binary).must(), [0xff_u8, 0xfe, 0x62, 0x00]);
+    assert_eq!(std::fs::metadata(&huge).must().len(), 33 * 1024 * 1024);
+    std::fs::remove_dir_all(&dir).must();
 }
 
 /// Test #3 (F1): two tpmcp processes on one file. Sequential case: the
@@ -141,10 +141,10 @@ fn two_processes_conflict_is_detected() {
     let path = dir.join("nb.ipynb");
 
     // Phase 1: sequential stale-revision refusal across processes.
-    std::fs::write(&path, fixture_notebook(&["value = 1\n"])).unwrap();
-    let revision = tpmcp::fs::read(&path).unwrap().revision;
-    let mut p1 = Server::start(&[]);
-    let mut p2 = Server::start(&[]);
+    std::fs::write(&path, fixture_notebook(&["value = 1\n"])).must();
+    let revision = tpmcp::fs::read(&path).must().revision;
+    let mut p1 = Server::start(BIN, &[]);
+    let mut p2 = Server::start(BIN, &[]);
     let (err, text, _) = p1.call(
         "cell_edit",
         json!({"path": path, "cell": 0, "old_string": "value = 1",
@@ -163,12 +163,16 @@ fn two_processes_conflict_is_detected() {
 
     // Phase 2: the hard interleaving — both writers target revision A while
     // P1 is provably past verify and before its rename.
-    std::fs::write(&path, fixture_notebook(&["value = 1\n"])).unwrap();
-    let revision = tpmcp::fs::read(&path).unwrap().revision;
+    std::fs::write(&path, fixture_notebook(&["value = 1\n"])).must();
+    let revision = tpmcp::fs::read(&path).must().revision;
     let gate = dir.join("gate");
-    std::fs::create_dir_all(&gate).unwrap();
-    let mut p1 = Server::start_with_env(&[], &[("TPMCP_TEST_RENAME_GATE", gate.to_str().unwrap())]);
-    let mut p2 = Server::start(&[]);
+    std::fs::create_dir_all(&gate).must();
+    let mut p1 = Server::start_with_env(
+        BIN,
+        &[],
+        &[("TPMCP_TEST_RENAME_GATE", gate.to_str().must())],
+    );
+    let mut p2 = Server::start(BIN, &[]);
 
     let p1_call = p1.send_call(
         "cell_edit",
@@ -191,7 +195,7 @@ fn two_processes_conflict_is_detected() {
     // Give P2 time to reach the lock (generous for loaded machines; the
     // assertions below hold regardless of when P2 gets there).
     std::thread::sleep(Duration::from_millis(500));
-    std::fs::write(gate.join("go"), b"").unwrap(); // release P1
+    std::fs::write(gate.join("go"), b"").must(); // release P1
 
     let (err1, text1, _) = p1.recv_call(p1_call);
     let (err2, text2, sc2) = p2.recv_call(p2_call);
@@ -199,10 +203,10 @@ fn two_processes_conflict_is_detected() {
     assert!(err2, "P2 must be refused: {text2}");
     assert_eq!(sc2["error"], "conflict", "{sc2}");
     // Exactly one edit landed: P1's.
-    let raw = std::fs::read_to_string(&path).unwrap();
+    let raw = std::fs::read_to_string(&path).must();
     assert!(raw.contains("value = 2"), "P1's edit must land: {raw}");
     assert!(!raw.contains("value = 3"), "P2's edit must not: {raw}");
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }
 
 /// Test #13 (F9): the atomic rename must not widen a tightened file mode.
@@ -212,12 +216,12 @@ fn edit_preserves_file_mode() {
     use std::os::unix::fs::PermissionsExt;
     let dir = temp_dir("mode");
     let path = dir.join("nb.ipynb");
-    std::fs::write(&path, fixture_notebook(&["value = 1\n"])).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(&path, fixture_notebook(&["value = 1\n"])).must();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).must();
 
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     let (_, _, sc) = server.call("notebook_read", json!({"path": path, "format": "json"}));
-    let revision = sc["revision"].as_str().unwrap();
+    let revision = sc["revision"].as_str().must();
     let (err, text, _) = server.call(
         "cell_edit",
         json!({"path": path, "cell": 0, "old_string": "value = 1",
@@ -225,9 +229,9 @@ fn edit_preserves_file_mode() {
     );
     assert!(!err, "{text}");
 
-    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    let mode = std::fs::metadata(&path).must().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "edit must preserve the file mode");
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }
 
 /// Test #14 (F10): line-range edits keep untouched lines' terminators
@@ -237,12 +241,12 @@ fn edit_preserves_file_mode() {
 fn mixed_eol_line_range_edit_uses_majority_and_preserves_untouched() {
     // Direct API: LF majority (2 LF-only vs 1 CRLF).
     assert_eq!(
-        tpmcp::fs::replace_line_range("a\r\nb\nc\n", 2, 2, &["x"]).unwrap(),
+        tpmcp::fs::replace_line_range("a\r\nb\nc\n", 2, 2, &["x"]).must(),
         "a\r\nx\nc\n"
     );
     // CRLF majority: new lines get CRLF, the LF line keeps its ending.
     assert_eq!(
-        tpmcp::fs::replace_line_range("a\r\nb\r\nc\n", 2, 2, &["x"]).unwrap(),
+        tpmcp::fs::replace_line_range("a\r\nb\r\nc\n", 2, 2, &["x"]).must(),
         "a\r\nx\r\nc\n"
     );
     assert_eq!(tpmcp::fs::detect_eol("a\r\nb\nc\n"), "\n");
@@ -251,11 +255,11 @@ fn mixed_eol_line_range_edit_uses_majority_and_preserves_untouched() {
     // End-to-end through cell_set_source.
     let dir = temp_dir("eol");
     let path = dir.join("nb.ipynb");
-    std::fs::write(&path, fixture_notebook(&["a\r\nb\nc\n"])).unwrap();
-    let mut server = Server::start(&[]);
+    std::fs::write(&path, fixture_notebook(&["a\r\nb\nc\n"])).must();
+    let mut server = Server::start(BIN, &[]);
     let (err, text, sc) = server.call("notebook_read", json!({"path": path, "format": "json"}));
     assert!(!err, "{text}");
-    let revision = sc["revision"].as_str().unwrap();
+    let revision = sc["revision"].as_str().must();
     let (err, text, _) = server.call(
         "cell_set_source",
         json!({"path": path, "cell": 0, "source": "x",
@@ -263,14 +267,14 @@ fn mixed_eol_line_range_edit_uses_majority_and_preserves_untouched() {
     );
     assert!(!err, "{text}");
 
-    let raw = std::fs::read_to_string(&path).unwrap();
-    let notebook = tpmcp::notebook::open(&raw).unwrap();
+    let raw = std::fs::read_to_string(&path).must();
+    let notebook = tpmcp::notebook::open(&raw).must();
     assert_eq!(
         notebook.cells()[0].source_text(),
         "a\r\nx\nc\n",
         "untouched lines keep their terminators; new line uses majority LF"
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }
 
 /// Test #16: two cell_edits on the SAME revision pipelined into one server
@@ -281,9 +285,9 @@ fn mixed_eol_line_range_edit_uses_majority_and_preserves_untouched() {
 fn concurrent_pipelined_calls_same_file_exactly_one_wins() {
     let dir = temp_dir("pipeline");
     let path = dir.join("nb.ipynb");
-    std::fs::write(&path, fixture_notebook(&["value = 0\n"])).unwrap();
-    let revision = tpmcp::fs::read(&path).unwrap().revision;
-    let mut server = Server::start(&[]);
+    std::fs::write(&path, fixture_notebook(&["value = 0\n"])).must();
+    let revision = tpmcp::fs::read(&path).must().revision;
+    let mut server = Server::start(BIN, &[]);
 
     let call1 = server.send_call(
         "cell_edit",
@@ -301,8 +305,8 @@ fn concurrent_pipelined_calls_same_file_exactly_one_wins() {
     assert_ne!(err1, err2, "exactly one edit must win: {text1} / {text2}");
     let loser = if err1 { &sc1 } else { &sc2 };
     assert_eq!(loser["error"], "conflict", "{loser}");
-    let raw = std::fs::read_to_string(&path).unwrap();
+    let raw = std::fs::read_to_string(&path).must();
     let winner = if err1 { "value = 2" } else { "value = 1" };
     assert!(raw.contains(winner), "winner's edit must be on disk: {raw}");
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }

@@ -340,10 +340,10 @@ fn check_cell_outputs(cell: &Cell, index: usize, findings: &mut Vec<Finding>) {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
 mod tests {
     use super::check;
     use crate::notebook::JupyterNotebook;
+    use tpmcp_test_support::Must;
 
     /// The `execution-count` findings for a one-cell notebook whose code
     /// cell carries `execution_count: <count_json>`.
@@ -365,7 +365,7 @@ mod tests {
  "nbformat_minor": 5
 }}"#
         );
-        check(&JupyterNotebook::parse(&content).unwrap())
+        check(&JupyterNotebook::parse(&content).must())
             .into_iter()
             .filter(|finding| finding.code == "execution-count")
             .map(|finding| finding.message)

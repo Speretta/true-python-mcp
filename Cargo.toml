@@ -1,6 +1,10 @@
+[workspace]
+members = ["tests/support"]
+resolver = "3"
+
 [package]
 name = "tpmcp"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2024"
 description = "MCP server for Python: byte-exact Jupyter/marimo notebook editing and built-in ruff lint/format for any .py file"
 license = "MIT OR Apache-2.0"
@@ -8,17 +12,25 @@ repository = "https://github.com/Speretta/true-python-mcp"
 readme = "README.md"
 keywords = ["mcp", "jupyter", "marimo", "notebook", "ruff"]
 categories = ["development-tools", "command-line-utilities"]
+# The published crate is build/install-only. `tests` is excluded, so test
+# targets and their fixtures are not shipped; the full suite runs from a
+# repository checkout (see README, Packaging). Test auto-discovery stays on
+# for the repository, so `cargo package` prints "ignoring test ..." notices;
+# those notices are expected.
 # Repo machinery that crate consumers do not need; everything the README
 # and COMPARISON.md quote (examples, licenses, changelog) stays in.
-exclude = [".githooks", ".github", "bench", "scripts"]
+exclude = [".githooks", ".github", "bench", "scripts", "tests"]
 rust-version = "1.97"
+
+[package.metadata.tpmcp]
+packaging = "build/install-only; excluded tests run from the repository checkout"
 
 [dependencies]
 anyhow = "1"
 blake3 = "1"
 clap = { version = "4", features = ["derive"] }
 fd-lock = "4"
-rmcp = { version = "3.5", features = ["transport-io"] }
+rmcp = { version = "3.9", features = ["transport-io"] }
 ruff_db = { version = "=0.0.19", features = ["os"] }
 ruff_diagnostics = "=0.0.19"
 ruff_linter = "=0.17.2"
@@ -50,6 +62,7 @@ ty_vendored = "=0.0.19"
 
 [dev-dependencies]
 proptest = "1"
+tpmcp-test-support = { path = "tests/support" }
 
 [profile.release]
 lto = "fat"
@@ -57,7 +70,8 @@ codegen-units = 1
 strip = true
 
 # Production code must be panic-free: no unwrap/expect/panic outside tests.
-# Test modules and integration tests re-allow them (assertion idiom).
+# The same lints apply to every target, including tests; the test suites use
+# the tpmcp-test-support dev crate for assertion panics and carry no allows.
 [lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"

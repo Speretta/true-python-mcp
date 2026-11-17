@@ -30,7 +30,7 @@ tpmcp answers:
 
 ````markdown
 ruff check: examples/demo/messy.ipynb
-revision: a9949b5317b716b1
+revision: b3:a9949b5317b716b1
 1 diagnostic(s), 1 fixable
 
 cell 1 1:8 F401 `os` imported but unused [fixable: safe]
@@ -53,7 +53,7 @@ The LLM sends:
   "arguments": {
     "path": "examples/demo/messy.ipynb",
     "fix": true,
-    "revision": "a9949b5317b716b1"
+    "revision": "b3:a9949b5317b716b1"
   }
 }
 ````
@@ -62,7 +62,7 @@ tpmcp answers:
 
 ````markdown
 ruff check: examples/demo/messy.ipynb
-applied automatic fixes · revision: c204e80ee0821c4d
+applied automatic fixes · revision: b3:c204e80ee0821c4d
 no issues found
 ````
 
@@ -91,7 +91,7 @@ tpmcp answers:
 ````markdown
 ruff format (dry run): examples/demo/messy.ipynb
 would reformat
-revision: c204e80ee0821c4d
+revision: b3:c204e80ee0821c4d
 ````
 
 `check: true` is a dry run: it needs no revision because it only reads, and
@@ -109,7 +109,7 @@ The LLM sends the in-place call, carrying the revision from the dry run:
   "name": "ruff_format",
   "arguments": {
     "path": "examples/demo/messy.ipynb",
-    "revision": "c204e80ee0821c4d"
+    "revision": "b3:c204e80ee0821c4d"
   }
 }
 ````
@@ -118,7 +118,7 @@ tpmcp answers:
 
 ````markdown
 ruff format: examples/demo/messy.ipynb
-formatted · revision: 2489d448a38eec0c
+formatted · revision: b3:2489d448a38eec0c
 ````
 
 ## Step 5: Verify the notebook is clean (`ruff_check`)
@@ -138,7 +138,7 @@ tpmcp answers:
 
 ````markdown
 ruff check: examples/demo/messy.ipynb
-revision: 2489d448a38eec0c
+revision: b3:2489d448a38eec0c
 no issues found
 ````
 

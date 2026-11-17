@@ -202,7 +202,7 @@ pub fn search_markdown(
         out,
         "notebook: {path}\nrevision: {revision}\ncells: {} ({}) · {}\n",
         notebook.cells().len(),
-        super::cell_type_census(notebook.cells()),
+        super::view::cell_type_census(notebook.cells()),
         notebook.format_label()
     );
     match (&search.query, search.only_failed) {

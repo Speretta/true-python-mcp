@@ -29,7 +29,7 @@ It does two jobs:
 - Byte-exact edits: your diff shows only what you changed
 - Revision guard: stale writes are refused, not silently applied
 - ruff lint and format for any `.py`, not just notebooks
-- 15 tools, plus 6 file tools with `--file-tools` (`py_read`/`py_write`/`py_edit` for Python files, `file_copy`/`file_move`/`file_delete` for any file)
+- 17 tools, plus 6 file tools with `--file-tools` (`py_read`/`py_write`/`py_edit` for Python files, `file_copy`/`file_move`/`file_delete` for any file)
 
 ## Memory footprint
 
@@ -112,27 +112,39 @@ safe fixes."*
 
 Every tool answers in markdown (default) or JSON (`"format": "json"`).
 
+A cell reference is a 0-based index (negative counts from the end), a Jupyter
+id, or a marimo name. A numeric string is read as an index when no id or name
+matches, so `"2"` works on a fresh marimo cell while a real id `"2"` still
+wins. A marimo markdown cell takes raw Markdown text: choose the markdown cell
+type and pass the text. Do not write `mo.md(...)`; tpmcp adds the wrapper. For
+a value computed at run time use a code cell whose source is `mo.md(f"...")`.
+A range that covers the entire cell body is a whole-cell replacement and
+normalizes a pasted `mo.md(...)` wrapper; a partial range is a literal patch
+and preserves its text.
+
 | Tool | What it does |
 | --- | --- |
 | `notebook_read` | Shows the cells of a notebook: as an outline, with line numbers, or with outputs; validation and lint findings can ride along. A file that is not a notebook (a `.md` export, a corrupt `.ipynb`) comes back as raw numbered text under a fallback marker instead of an error. |
 | `notebook_search` | Finds cells without reading the notebook: a text in cell sources and/or stored outputs, or just the cells that failed when the notebook ran, with the error and a capped traceback. |
-| `notebook_create` | Creates a new notebook (`.ipynb` or marimo `.py`), or converts an existing one (`from_path`; `.md` exports to markdown). |
+| `notebook_create` | Creates a new notebook (`.ipynb` or marimo `.py`), or converts an existing one (`from_path`; `.md` exports to markdown). With `source_revision` it relocates a same-format notebook byte-for-byte and deletes the source; a conversion to another format keeps the source because the bytes differ. |
 | `cell_edit` | Replaces a piece of text inside one cell. |
 | `cell_set_source` | Replaces a whole cell, or a line range in it. |
-| `cell_insert` | Adds a new cell. |
-| `cell_delete` | Deletes a cell. |
-| `cell_move` | Moves a cell to another position. |
-| `cell_update` | Changes cell properties in one call: type (code/markdown/raw), metadata (Jupyter only; the previous value comes back in the answer), and/or cleared outputs. |
+| `cell_insert` | Adds a new cell (a fresh id and empty outputs/metadata); use `cell_move` to move an existing cell with its identity intact. |
+| `cell_delete` | Deletes cells permanently. The JSON answer returns the full restore payload: source plus id, metadata, outputs, execution_count and attachments (marimo: kind/name). The markdown answer renders the source, id, execution count, an outputs summary and the metadata object (or its keys when large). |
+| `cell_restore` | Puts a deleted cell back from its payload: Jupyter rebuilds every field (attachments included on markdown and raw cells) and reuses the id when it is still free (otherwise a fresh id is reported); marimo rebuilds an app code/markdown cell from the source and keeps its name, and refuses a setup/function/class block whose body-only payload cannot reproduce it. |
+| `cell_move` | Moves one cell or a block (`cells`) to a post-removal `to` index or an `after_id`/`before_id` anchor, preserving id, source, outputs, execution_count, metadata and attachments. |
+| `cell_duplicate` | Copies a cell right after itself with a new id; source, metadata and attachments come along, outputs and the execution count only with `with_outputs: true`. |
+| `cell_update` | Changes cell properties in one call: type (code/markdown/raw), metadata (Jupyter only; the previous value comes back in the answer), and/or cleared outputs. A type conversion discloses dropped outputs/attachments. |
 | `notebook_check` | Finds problems without changing anything: a broken notebook structure, merge conflict marks, or marimo graph errors (two cells defining the same name, a cycle). |
 | `ruff_check` | Finds problems in any `.py`, `.pyi`, or `.ipynb` file (uses the nearest project ruff/pyproject config, falling back to the global user config). With `fix: true` it repairs the safe ones. |
-| `ruff_format` | Formats any `.py` or `.ipynb` file. With `check: true` it only shows what would change. |
+| `ruff_format` | Formats any `.py`, `.pyi`, or `.ipynb` file. Pass `cells` to format selected notebook cells in isolation (the per-cell fixed point a standalone checker validates). With `check: true` it only shows what would change. |
 | `ty_check` | Type-checks any `.py`, `.pyi`, or `.ipynb` against annotations and imports (Astral's ty, compiled in; no interpreter, no subprocess). Pass `python` to check against a specific venv; otherwise auto-discovers it. Notebook diagnostics carry a 0-based `cell` index. Per-rule severities come from the project's `ty.toml` `[rules]` or `pyproject.toml` `[tool.ty.rules]` (`ignore`/`warn`/`error`); the answer names the config that applied and anything in it tpmcp did not honor. |
 | `py_docs` | Resolve a library symbol (function/method/class/attribute) to its signature, return type, parameters and docstring; fully local, no interpreter, no external API; pass `python` to target a specific venv. |
 | `py_module_members` | List a module's public members with one-line signatures and docstrings. |
 | `py_read` / `py_write` / `py_edit` | Read, write, and edit plain Python files (only with `--file-tools`). `py_write` can take `from_path` instead of `content`. |
-| `file_copy` | Copy a file byte-for-byte through tpmcp by path, without round-tripping the content through the agent's context (only with `--file-tools`): the `cp` for hosts without a shell or copy tool. Use it to place a source file before streaming its content into a cell with `source_file`. Takes an optional `revision` to refuse clobbering anything but that exact `dest`; without one it overwrites unconditionally, like `cp`. |
-| `file_move` | The `mv` counterpart (only with `--file-tools`): the same verified copy, then the source is removed. The removal runs only after the copy is verified, so a failed move never loses bytes; if only the removal fails, the answer says so and `dest` stands. |
-| `file_delete` | The `rm` counterpart (only with `--file-tools`). Takes an optional `revision` to refuse deleting anything but that exact file; without one it deletes unconditionally, like `rm`. Returns the revision of the bytes it removed. |
+| `file_copy` | Copy a file byte-for-byte through tpmcp by path, without round-tripping the content through the agent's context (only with `--file-tools`): the `cp` for hosts without a shell or copy tool. Use it to place a source file before streaming its content into a cell with `source_file`. Takes an optional `revision` to refuse clobbering anything but that exact `dest`; without one it overwrites unconditionally, like `cp`. Refuses a source and dest that name the same file. |
+| `file_move` | The `mv` counterpart (only with `--file-tools`): the same verified copy, then the source is removed. The removal runs only after the copy is verified, so a failed move never loses bytes; if only the removal fails, the answer says so and `dest` stands. Refuses a source and dest that name the same file. |
+| `file_delete` | The `rm` counterpart (only with `--file-tools`). Takes an optional `revision` to refuse deleting anything but that exact file; without one it deletes unconditionally, like `rm`. Returns the revision of the bytes it removed. It reads the file first (to report that revision and honor the revision guard), so it refuses a file over the 32 MiB read cap or one that is not readable text; it is not a bare unlink. |
 
 Notebook outputs, execution counts, and metadata keep their values, and
 only the cell you edit changes. One boundary to know: a file in Jupyter's
@@ -153,23 +165,43 @@ Both docs tools resolve against your installed code and work offline. context7 i
 | Web usage/setup examples | ❌ | ✅ | ❌ |
 | Runtime-defined names (`andes.rl`) | ❌ | ❌ | ✅ |
 | Offline | ✅ | ❌ | ✅ |
-| **Latency (median)** | **25 ms / 5 ms** | **1.2 s / 1.4 s** | — |
+| **Latency (median)** | **25 ms / 5 ms** | **1.2 s / 1.4 s** | n/a |
 
-Generated by the [Bench workflow](.github/workflows/bench.yml) from the same runs as the memory table; `—` = not measured. Use context7 for usage examples and for libraries you do not have installed; use `py_docs` for the exact API of the code in front of you. Full method and limits: [COMPARISON.md](COMPARISON.md).
+Generated by the [Bench workflow](.github/workflows/bench.yml) from the same runs as the memory table; `n/a` = not measured. Use context7 for usage examples and for libraries you do not have installed; use `py_docs` for the exact API of the code in front of you. Full method and limits: [COMPARISON.md](COMPARISON.md).
 
 ## Safe editing with revisions
 
 A file can change while the AI is working on it. tpmcp keeps that safe:
 
 - Every read returns a short code called the **revision**.
+- Revisions are content hashes of the file, not per-session state: stdio is
+  one process per client and every process derives the same value from the
+  same bytes. Use the revision returned by the last mutation; do not reuse an
+  older one.
+- A revision is `b3:` followed by 16 lowercase hex characters: BLAKE3
+  truncated to 64 bits. An older bare 16-hex token is still accepted. A
+  64-hex or `sha256:` value is a host read tool's SHA-256 fingerprint and is
+  refused with a `foreign_revision` error: re-read with `notebook_read` or
+  `py_read` (or `ruff_format` with `check: true`) and pass the `b3:` token it
+  returns.
 - Every change must send that code back.
 - If the file changed in between, the tool refuses the change and sends the
   new code. Then you read again and retry.
 
-One opt-in exception: `file_copy` and `file_move` are copy primitives, so
-without a `revision` they overwrite `dest` unconditionally (like `cp`) and are
-marked destructive. With one, they follow the same refusal rule as every other
-write.
+One opt-in exception: `file_copy`, `file_move` and `file_delete` take the
+revision optionally. Without it they overwrite `dest` unconditionally (like
+`cp`/`mv`) or delete unconditionally (like `rm`) and are marked destructive;
+with it, they follow the same refusal rule as every other write.
+
+When tpmcp runs beside a shell, shell `mv` is allowed; use tpmcp for
+structured notebook and JSON edits, because editing those files as text loses
+the byte-exact serialization. The file tools use `std::fs` directly, with no
+`sh`, `cp`, or `mv` process, and their temp file lands next to `dest`, so a
+copy across volumes works the same on every platform.
+
+Reads are capped at 32 MiB. `file_delete` reads the file first so it can
+report the revision of the bytes it removed; a larger or unreadable file is
+refused rather than unlinked.
 
 The shell alternative ([nb-cli](https://github.com/jupyter-ai-contrib/nb-cli))
 was measured against this contract: it applies stale writes silently (the
@@ -216,12 +248,25 @@ git config core.hooksPath .githooks
 Release process and ground-truth test setup: [CONTRIBUTING.md](CONTRIBUTING.md).
 What is inside each release: [CHANGELOG.md](CHANGELOG.md).
 
+## Packaging
+
+The published crate is build/install-only. `tests/` is excluded from the
+package, so neither integration tests nor their fixtures ship, and `cargo
+test` from an unpacked `.crate` is not supported. The full suite runs from a
+repository checkout with `cargo nextest run`; CI does the same. Cargo still
+prints `ignoring test ... not included in the published package` notices while
+packaging because test auto-discovery stays enabled for the repository; those
+notices are expected and are not a packaging failure.
+
 ## Continuous integration
 
-Every push and pull request runs `.github/workflows/ci.yml` with three jobs:
+Every push to `main` and every pull request runs `.github/workflows/ci.yml`
+with four jobs:
 
 - `check` runs fmt, clippy (`-D warnings`) and the full test suite against a
   live ground-truth venv (latest nbformat and marimo), then a release build.
+- `audit` runs `cargo audit --deny warnings` with the written allowlist in
+  `.cargo/audit.toml`; a new advisory blocks the run.
 - `windows` runs the same suite on Windows; two release targets ship there.
 - `msrv` runs `cargo check` with the declared minimum Rust (1.97).
 

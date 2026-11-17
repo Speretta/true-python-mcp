@@ -6,13 +6,16 @@
 //! cells); parsed files serialize from their captured bytes and never pass
 //! through this module.
 
-use ruff_python_ast::Stmt;
+use ruff_python_ast::{Expr, Stmt};
 use ruff_python_parser::parse_module;
 use ruff_text_size::Ranged;
 
-use super::{CellMeta, Kind, MarimoNotebook, MdInfo, Segment, parse::guarded_drop, scope};
+use super::{
+    CellMeta, Kind, MarimoNotebook, MdInfo, Segment, parse::guarded_drop, parse::markdown, scope,
+};
 use crate::error::Error;
 use crate::notebook::{Cell, Notebook};
+use serde_json::Value;
 
 /// Version stamped into newly created marimo files. Inert metadata: marimo
 /// never validates it and refreshes it on its next save, so a stale value
@@ -53,15 +56,20 @@ impl MarimoNotebook {
 
     /// A new markdown cell: `@app.cell(hide_code=True)` wrapping the content
     /// in `mo.md(r""")`, with `mo` as a parameter unless setup provides it.
-    pub(super) fn new_markdown_cell(&self, source: &str) -> (Cell, CellMeta) {
+    /// `name` preserves a restored cell's `def name(...)` signature; a fresh
+    /// cell passes `None`. The source is stored as given: callers that accept
+    /// a new body normalize through [`normalize_markdown_source`] first, while
+    /// edits, duplicates and restores must preserve the existing text.
+    pub(super) fn new_markdown_cell(&self, source: &str, name: Option<&str>) -> (Cell, CellMeta) {
         let indent = "    ".to_string();
         let params = if self.setup_defines("mo") { "" } else { "mo" };
+        let def_name = name.unwrap_or("_");
         (
-            Cell::from_text("markdown", source),
+            marimo_cell("markdown", source, name),
             CellMeta {
                 kind: Kind::AppCell,
                 block: String::new(),
-                header: format!("@app.cell(hide_code=True)\ndef _({params}):\n"),
+                header: format!("@app.cell(hide_code=True)\ndef {def_name}({params}):\n"),
                 indent,
                 indent_memory: None,
                 return_suffix: Some("    return".to_string()),
@@ -133,7 +141,10 @@ impl MarimoNotebook {
                 .as_deref()
                 .is_some_and(|suffix| suffix.starts_with('\n'));
             meta.return_suffix = Some(return_statement(&meta.indent, &exported, blank_line));
-            meta.header = format!("@app.cell\ndef _({}):\n", params.join(", "));
+            // A named app cell (`def foo():`) keeps its name through an edit
+            // or a restore; only an anonymous cell uses marimo's `_` slot.
+            let name = header_def_name(&meta.header).unwrap_or("_");
+            meta.header = format!("@app.cell\ndef {name}({}):\n", params.join(", "));
         }
     }
 
@@ -154,6 +165,76 @@ impl MarimoNotebook {
     }
 }
 
+/// A markdown cell stores raw Markdown. A caller that pastes a whole
+/// `mo.md(...)` wrapper means the text inside it; a constant call is unwrapped
+/// so the file never renders the wrapper literally. An interpolated call
+/// cannot become a static markdown cell, so it is refused with the route that
+/// works: a code cell whose source is `mo.md(f"...")`.
+pub(super) fn normalize_markdown_source(source: &str) -> Result<String, Error> {
+    let trimmed = source.trim_start();
+    if !trimmed.starts_with("mo.md(") {
+        return Ok(source.to_string());
+    }
+    let parsed = parse_module(trimmed)
+        .map_err(|error| wrapper_error(&format!("it does not parse as a Python call ({error})")))?;
+    let statement = parsed.syntax().body.first();
+    let result = match statement {
+        Some(Stmt::Expr(expr)) if parsed.syntax().body.len() == 1 => match &*expr.value {
+            Expr::Call(call) if is_mo_md_call(call) && call.arguments.args.len() == 1 => {
+                constant_markdown(&call.arguments.args[0])
+            }
+            _ => Err(wrapper_error("it is not a single `mo.md(...)` call")),
+        },
+        _ => Err(wrapper_error("it is not a single `mo.md(...)` call")),
+    };
+    guarded_drop(parsed, trimmed.len());
+    result
+}
+
+fn wrapper_error(detail: &str) -> Error {
+    Error::invalid_input(format!(
+        "markdown cells take raw Markdown text, not a `mo.md(...)` wrapper: {detail}. Pass the text alone; tpmcp adds the `mo.md` wrapper. For a value computed at run time, use a code cell whose source is `mo.md(f\"...\")` instead of a markdown cell"
+    ))
+}
+
+fn is_mo_md_call(call: &ruff_python_ast::ExprCall) -> bool {
+    let Expr::Attribute(attribute) = &*call.func else {
+        return false;
+    };
+    attribute.attr.as_str() == "md"
+        && matches!(&*attribute.value, Expr::Name(name) if name.id.as_str() == "mo")
+}
+
+fn constant_markdown(argument: &Expr) -> Result<String, Error> {
+    match argument {
+        Expr::StringLiteral(literal) => Ok(markdown::extract(literal.value.to_str())),
+        Expr::FString(fstring) => {
+            let parts: Vec<_> = fstring.value.iter().collect();
+            let literal = match parts.as_slice() {
+                [ruff_python_ast::FStringPartRef::FString(part)] => match &part.elements[..] {
+                    [ruff_python_ast::InterpolatedStringElement::Literal(literal)] => literal,
+                    _ => {
+                        return Err(wrapper_error(
+                            "the f-string has interpolated values, which a static markdown cell \
+                             cannot render",
+                        ));
+                    }
+                },
+                _ => {
+                    return Err(wrapper_error(
+                        "the f-string has interpolated values, which a static markdown cell \
+                         cannot render",
+                    ));
+                }
+            };
+            Ok(markdown::extract(literal.value.as_ref()))
+        }
+        _ => Err(wrapper_error(
+            "the argument is not a constant string, so it cannot become static Markdown",
+        )),
+    }
+}
+
 /// Whether two scope analyses expose the same graph footprint — the defs,
 /// refs, and SQL-ness the return/signature pass reads. An equal footprint
 /// means canonicalization would rewrite nothing.
@@ -165,10 +246,36 @@ fn same_footprint(a: Option<&scope::CellInfo>, b: Option<&scope::CellInfo>) -> b
     }
 }
 
+/// Refuse a body that already carries a marimo block wrapper. Inserting it
+/// inside the generated `@app.cell` would nest a second decorator and its
+/// `def` would be dead code: the model that pastes a whole cell block means
+/// the body, so say that instead of writing a broken cell.
+pub(super) fn reject_block_wrapper(source: &str) -> Result<(), Error> {
+    let first = source
+        .lines()
+        .map(str::trim_start)
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("");
+    const WRAPPERS: [&str; 4] = [
+        "@app.cell",
+        "@app.function",
+        "@app.class_definition",
+        "with app.setup",
+    ];
+    if WRAPPERS.iter().any(|wrapper| first.starts_with(wrapper)) {
+        return Err(Error::invalid_input(
+            "the source already starts with a marimo block wrapper (@app.cell, @app.function, \
+             @app.class_definition or `with app.setup:`): pass the cell body only, without the \
+             decorator or def line; tpmcp adds the block header itself",
+        ));
+    }
+    Ok(())
+}
+
 /// A new code cell: the plain `@app.cell` shape marimo writes for a body
 /// without references of its own; marimo regenerates the signature and the
 /// return on its next save.
-pub(super) fn new_app_cell(source: &str) -> (Cell, CellMeta) {
+pub(super) fn new_app_cell(source: &str, name: Option<&str>) -> (Cell, CellMeta) {
     let indent = "    ".to_string();
     let return_suffix = Some(format!(
         "{}{indent}return",
@@ -178,12 +285,13 @@ pub(super) fn new_app_cell(source: &str) -> (Cell, CellMeta) {
             ""
         }
     ));
+    let def_name = name.unwrap_or("_");
     (
-        Cell::from_text("code", source),
+        marimo_cell("code", source, name),
         CellMeta {
             kind: Kind::AppCell,
             block: String::new(),
-            header: "@app.cell\ndef _():\n".to_string(),
+            header: format!("@app.cell\ndef {def_name}():\n"),
             indent,
             indent_memory: None,
             return_suffix,
@@ -191,6 +299,34 @@ pub(super) fn new_app_cell(source: &str) -> (Cell, CellMeta) {
             edited: true,
         },
     )
+}
+
+/// A cell whose `extra.marimo` vocabulary matches a parsed app cell: the kind
+/// is always `cell`, and a named cell carries its name so `cell_delete`
+/// returns it and `marimo_name()` can address it before a re-parse.
+fn marimo_cell(cell_type: &str, source: &str, name: Option<&str>) -> Cell {
+    let mut cell = Cell::from_text(cell_type, source);
+    let mut marimo = serde_json::Map::new();
+    marimo.insert("kind".into(), Value::String("cell".to_string()));
+    if let Some(name) = name {
+        marimo.insert("name".into(), Value::String(name.to_string()));
+    }
+    cell.extra.insert("marimo".into(), Value::Object(marimo));
+    cell
+}
+
+/// The `def` name in a cell header, when it is not marimo's anonymous `_`.
+/// `canonicalize_edited_cells` uses it so an edit or restore never renames a
+/// named cell.
+fn header_def_name(header: &str) -> Option<&str> {
+    header.lines().find_map(|line| {
+        let line = line.trim_start();
+        let rest = line
+            .strip_prefix("def ")
+            .or_else(|| line.strip_prefix("async def "))?;
+        let name = rest.split('(').next()?.trim();
+        (!name.is_empty() && name != "_").then_some(name)
+    })
 }
 
 /// Whether marimo's serializer separates the trailing `return` with a blank

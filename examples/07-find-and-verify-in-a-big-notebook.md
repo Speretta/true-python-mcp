@@ -2,7 +2,7 @@
 
 The user has `examples/demo/report.ipynb`, a 40-cell monthly report, and one
 value in it changed. Reading 40 cell bodies to find it would burn tokens for
-nothing, so the AI navigates with the outline and the query view, hits a
+nothing, so the AI navigates with the outline and the search view, hits a
 revision conflict because the user edits the same file in VS Code mid-session,
 recovers, and verifies the result (findings and lint included) in the same
 single read.
@@ -30,7 +30,7 @@ The LLM sends:
 tpmcp answers with one row per cell instead of 40 fenced bodies:
 ````markdown
 notebook: examples/demo/report.ipynb
-revision: 3954eebcbd18aaec
+revision: b3:3954eebcbd18aaec
 cells: 40 (36 code, 4 markdown) · nbformat 4.5
 
 ### [0] markdown · 3 lines · # Monthly report
@@ -118,12 +118,12 @@ Each row is the cell's index, type, line count and first line (long lines are
 cut at a fixed budget; cell 38's sum is truncated). The AI can see the
 `tax_rate` definition at cell 4 without reading a single body.
 
-## Step 2: Page through matches (`notebook_read`, `query` + `limit`)
+## Step 2: Page through matches (`notebook_search`)
 
 The LLM sends:
 ````json
 {
-  "name": "notebook_read",
+  "name": "notebook_search",
   "arguments": {
     "path": "examples/demo/report.ipynb",
     "query": "revenue_q",
@@ -135,42 +135,41 @@ The LLM sends:
 tpmcp answers:
 ````markdown
 notebook: examples/demo/report.ipynb
-revision: 3954eebcbd18aaec
+revision: b3:3954eebcbd18aaec
 cells: 40 (36 code, 4 markdown) · nbformat 4.5
-query: "revenue_q"
-matches: 25 cell(s), 33 line(s)
+search: "revenue_q" in source — 25 cell(s), 33 line(s)
 
-### [5] code · 2 match(es)
-   1 | revenue_q1 = base * (1 + 0.05 * 1)
-   2 | print(revenue_q1)
+### [5] code · id ccf78459
+source:1: revenue_q1 = base * (1 + 0.05 * 1)
+source:2: print(revenue_q1)
 
-### [7] code · 1 match(es)
-   1 | margin_q1 = revenue_q1 - cost_q1
+### [7] code · id e3295ad3
+source:1: margin_q1 = revenue_q1 - cost_q1
 
-### [8] code · 1 match(es)
-   1 | net_q1 = revenue_q1 * (1 - tax_rate)
+### [8] code · id 47a2bcfe
+source:1: net_q1 = revenue_q1 * (1 - tax_rate)
 
-### [9] code · 2 match(es)
-   1 | revenue_q2 = base * (1 + 0.05 * 2)
-   2 | print(revenue_q2)
+### [9] code · id 5b55e952
+source:1: revenue_q2 = base * (1 + 0.05 * 2)
+source:2: print(revenue_q2)
 
-### [11] code · 1 match(es)
-   1 | margin_q2 = revenue_q2 - cost_q2
+### [11] code · id f428970e
+source:1: margin_q2 = revenue_q2 - cost_q2
 
-20 more matching cell(s): page with start/limit or narrow the query
+(20 more matching cell(s); page with start/limit or narrow the query)
 ````
 
-`query` returns only the matching cells and lines, with the 1-based line
-numbers `cell_set_source` ranges use. `start`/`limit` page through the match
-list. 25 cells match `revenue_q`, so the first page of 5 comes with a
+`notebook_search` returns only the matching cells and lines, with the 1-based
+line numbers `cell_set_source` ranges use. `start`/`limit` page through the
+match list. 25 cells match `revenue_q`, so the first page of 5 comes with a
 steering line for the other 20.
 
-## Step 3: Find the definition (`notebook_read`, `query`)
+## Step 3: Find the definition (`notebook_search`)
 
 The LLM sends:
 ````json
 {
-  "name": "notebook_read",
+  "name": "notebook_search",
   "arguments": {
     "path": "examples/demo/report.ipynb",
     "query": "tax_rate",
@@ -182,26 +181,25 @@ The LLM sends:
 tpmcp answers:
 ````markdown
 notebook: examples/demo/report.ipynb
-revision: 3954eebcbd18aaec
+revision: b3:3954eebcbd18aaec
 cells: 40 (36 code, 4 markdown) · nbformat 4.5
-query: "tax_rate"
-matches: 9 cell(s), 9 line(s)
+search: "tax_rate" in source — 9 cell(s), 9 line(s)
 
-### [4] code · 1 match(es)
-   1 | tax_rate = 0.19
+### [4] code · id aa14c31c
+source:1: tax_rate = 0.19
 
-### [8] code · 1 match(es)
-   1 | net_q1 = revenue_q1 * (1 - tax_rate)
+### [8] code · id 47a2bcfe
+source:1: net_q1 = revenue_q1 * (1 - tax_rate)
 
-### [12] code · 1 match(es)
-   1 | net_q2 = revenue_q2 * (1 - tax_rate)
+### [12] code · id 1d00c3ef
+source:1: net_q2 = revenue_q2 * (1 - tax_rate)
 
-6 more matching cell(s): page with start/limit or narrow the query
+(6 more matching cell(s); page with start/limit or narrow the query)
 ````
 
 Nine cells mention `tax_rate`; the first match is the definition
 (`tax_rate = 0.19`, cell 4) and the rest just use it, so cell 4 is the only
-edit. The query response also carries the file revision; query views chain
+edit. The search response also carries the file revision; search views chain
 into mutations exactly like full reads.
 
 ## Meanwhile, in VS Code
@@ -220,31 +218,31 @@ The LLM sends:
     "path": "examples/demo/report.ipynb",
     "cell": 4,
     "source": "tax_rate = 0.21",
-    "revision": "3954eebcbd18aaec"
+    "revision": "b3:3954eebcbd18aaec"
   }
 }
 ````
 
 tpmcp refuses (isError=true):
 ````markdown
-revision conflict for examples/demo/report.ipynb: expected 3954eebcbd18aaec, file is now at 52614b24a6b1e18c; re-read the file and retry with its current revision
+revision conflict for examples/demo/report.ipynb: expected b3:3954eebcbd18aaec, file is now at b3:52614b24a6b1e18c; re-read the file and retry with its current revision
 ````
 
 The machine-readable part (structuredContent):
 ````json
-{"current_revision": "52614b24a6b1e18c", "error": "conflict", "expected_revision": "3954eebcbd18aaec", "message": "revision conflict for examples/demo/report.ipynb: expected 3954eebcbd18aaec, file is now at 52614b24a6b1e18c; re-read the file and retry with its current revision", "path": "examples/demo/report.ipynb"}
+{"current_revision": "b3:52614b24a6b1e18c", "error": "conflict", "expected_revision": "b3:3954eebcbd18aaec", "message": "revision conflict for examples/demo/report.ipynb: expected b3:3954eebcbd18aaec, file is now at b3:52614b24a6b1e18c; re-read the file and retry with its current revision", "path": "examples/demo/report.ipynb"}
 ````
 
 The revision came from step 3, before the user's save, so the write is
 refused and nothing on disk changes. The error carries the current revision,
 which is all the AI needs to recover.
 
-## Step 5: Re-query for a fresh revision (`notebook_read`)
+## Step 5: Re-search for a fresh revision (`notebook_search`)
 
 The LLM sends:
 ````json
 {
-  "name": "notebook_read",
+  "name": "notebook_search",
   "arguments": {
     "path": "examples/demo/report.ipynb",
     "query": "tax_rate",
@@ -256,18 +254,17 @@ The LLM sends:
 tpmcp answers:
 ````markdown
 notebook: examples/demo/report.ipynb
-revision: 52614b24a6b1e18c
+revision: b3:52614b24a6b1e18c
 cells: 40 (36 code, 4 markdown) · nbformat 4.5
-query: "tax_rate"
-matches: 9 cell(s), 9 line(s)
+search: "tax_rate" in source — 9 cell(s), 9 line(s)
 
-### [4] code · 1 match(es)
-   1 | tax_rate = 0.19
+### [4] code · id aa14c31c
+source:1: tax_rate = 0.19
 
-8 more matching cell(s): page with start/limit or narrow the query
+(8 more matching cell(s); page with start/limit or narrow the query)
 ````
 
-One small query replaces the re-read: it confirms cell 4 still holds
+One small search replaces the re-read: it confirms cell 4 still holds
 `tax_rate = 0.19` (the user's edit touched the title, not the tax rate) and
 returns the fresh revision.
 
@@ -281,21 +278,23 @@ The LLM sends:
     "path": "examples/demo/report.ipynb",
     "cell": 4,
     "source": "tax_rate = 0.21",
-    "revision": "52614b24a6b1e18c"
+    "revision": "b3:52614b24a6b1e18c"
   }
 }
 ````
 
 tpmcp answers:
 ````markdown
-updated source of cell 4
+updated source of cell 4 (0-based)
 path: examples/demo/report.ipynb
-revision: 9421a0d00b66e6bc
+revision: b3:9421a0d00b66e6bc
 
 ### [4] code · 1 lines
 ```python
    1 | tax_rate = 0.21
 ```
+
+bytes: 15 -> 15 (1 line(s))
 ````
 
 ## Step 7: Verify in the same read (`notebook_read`, `diagnostics=check+lint`)
@@ -322,7 +321,7 @@ The LLM sends:
 tpmcp answers:
 ````markdown
 notebook: examples/demo/report.ipynb
-revision: 9421a0d00b66e6bc
+revision: b3:9421a0d00b66e6bc
 cells: 40 (36 code, 4 markdown) · nbformat 4.5
 
 ### [0] markdown · 3 lines · # Monthly report (draft)
@@ -350,17 +349,25 @@ The LLM sends:
   "name": "cell_delete",
   "arguments": {
     "path": "examples/demo/report.ipynb",
-    "cell": 1,
-    "revision": "9421a0d00b66e6bc"
+    "cells": [
+      1
+    ],
+    "revision": "b3:9421a0d00b66e6bc"
   }
 }
 ````
 
 tpmcp answers:
 ````markdown
-deleted code cell 1
+deleted 1 cell(s) (0-based indexes)
 path: examples/demo/report.ipynb
-revision: f4a598f6c0a15eb3
+revision: b3:f4a598f6c0a15eb3
+
+### [1] code · exec 1 · 1 lines · id 3a946cdd
+```python
+   1 | import statistics
+```
+metadata: {}
 ````
 
 ## Step 9: Final verification (`notebook_read`)
@@ -382,7 +389,7 @@ The LLM sends:
 tpmcp answers:
 ````markdown
 notebook: examples/demo/report.ipynb
-revision: f4a598f6c0a15eb3
+revision: b3:f4a598f6c0a15eb3
 cells: 39 (35 code, 4 markdown) · nbformat 4.5
 
 ### [0] markdown · 3 lines · # Monthly report (draft)

@@ -1,0 +1,357 @@
+//! Notebook and cell rendering to markdown and JSON.
+
+use std::fmt::Write as _;
+
+use serde_json::{Value, json};
+use similar::{ChangeTag, TextDiff};
+
+use crate::notebook::{AnyNotebook, Cell, Notebook, SourceText};
+
+use super::output::{self, summarize, write_outputs};
+use super::{Detail, Window, WithOutputs};
+
+const BRIEF_SOURCE_LINES: usize = 40;
+/// Rough markdown overhead per cell (header line, source fences, output
+/// summary line), used as a buffer capacity hint.
+const PER_CELL_MARKDOWN_OVERHEAD: usize = 96;
+
+pub fn notebook_markdown(
+    path: &str,
+    revision: &str,
+    notebook: &AnyNotebook,
+    detail: Detail,
+    with_outputs: WithOutputs,
+    window: Window,
+    output_limit: Option<usize>,
+) -> String {
+    let cells = notebook.cells();
+    let mut out = String::with_capacity(markdown_capacity(cells, window));
+    let _ = write!(
+        out,
+        "notebook: {path}\nrevision: {revision}\ncells: {} ({}) · {}\n",
+        cells.len(),
+        cell_type_census(cells),
+        notebook.format_label()
+    );
+    if window.is_past_the_end(cells.len()) {
+        out.push_str("\n(no cells in range)");
+        return out;
+    }
+    for (index, cell) in window.cells(cells) {
+        out.push('\n');
+        match detail {
+            Detail::Outline => write_cell_outline(&mut out, index, cell),
+            _ => write_cell_markdown(&mut out, index, cell, detail, with_outputs, output_limit),
+        }
+    }
+    out
+}
+
+/// Capacity hint for a rendered notebook: the windowed cells' source bytes
+/// (the dominant term) plus a per-cell allowance for headers and fences.
+/// Only a hint: full detail numbers every line and can render output
+/// payloads, neither of which is cheap to predict, so the buffer may grow.
+fn markdown_capacity(cells: &[Cell], window: Window) -> usize {
+    window
+        .cells(cells)
+        .map(|(_, cell)| source_byte_len(cell) + PER_CELL_MARKDOWN_OVERHEAD)
+        .sum()
+}
+
+/// Length of the cell source in bytes, without materializing the text.
+fn source_byte_len(cell: &Cell) -> usize {
+    match &cell.source {
+        SourceText::Str(text) => text.len(),
+        SourceText::Lines { lines, .. } => lines.iter().map(String::len).sum(),
+    }
+}
+
+pub(super) fn cell_type_census(cells: &[Cell]) -> String {
+    let code = cells.iter().filter(|cell| cell.is_code()).count();
+    let markdown = cells.iter().filter(|cell| cell.is_markdown()).count();
+    let other = cells.len() - code - markdown;
+    let mut parts = vec![format!("{code} code"), format!("{markdown} markdown")];
+    if other > 0 {
+        parts.push(format!("{other} other"));
+    }
+    parts.join(", ")
+}
+
+/// Render one cell as markdown: header, fenced source, outputs.
+pub fn cell_markdown(
+    index: usize,
+    cell: &Cell,
+    detail: Detail,
+    with_outputs: WithOutputs,
+    output_limit: Option<usize>,
+) -> String {
+    let mut out = String::with_capacity(source_byte_len(cell) + PER_CELL_MARKDOWN_OVERHEAD);
+    write_cell_markdown(&mut out, index, cell, detail, with_outputs, output_limit);
+    out
+}
+
+/// Append one cell's markdown rendering to `out`; [`cell_markdown`] is the
+/// owned-string form for rendering a single cell.
+fn write_cell_markdown(
+    out: &mut String,
+    index: usize,
+    cell: &Cell,
+    detail: Detail,
+    with_outputs: WithOutputs,
+    output_limit: Option<usize>,
+) {
+    let _ = write!(out, "### [{index}] {}", cell.cell_type);
+    if let Some(kind) = cell.block_label() {
+        let _ = write!(out, " ({kind})");
+    }
+    if let Some(count) = cell.execution_count() {
+        let _ = write!(out, " · exec {count}");
+    }
+    let source = cell.source_text();
+    let lines = crate::fs::logical_lines(&source);
+    let _ = write!(out, " · {} lines", lines.len());
+    if let Some(id) = cell.id() {
+        let _ = write!(out, " · id {id}");
+    }
+    if let Some(name) = cell.marimo_name() {
+        let _ = write!(out, " · name {name}");
+    }
+    out.push('\n');
+    write_source_block(out, &cell.cell_type, &lines, detail);
+    write_outputs(out, cell, detail, with_outputs, output_limit);
+}
+
+/// One outline row: index, type, line count, first source line (truncated to
+/// [`OUTLINE_FIRST_LINE_BYTES`]). The navigational view of a notebook.
+fn write_cell_outline(out: &mut String, index: usize, cell: &Cell) {
+    let source = cell.source_text();
+    let line_count = logical_line_count(&source);
+    let first = outline_first_line(&source);
+    let _ = write!(out, "### [{index}] {}", cell.cell_type);
+    if let Some(kind) = cell.block_label() {
+        let _ = write!(out, " ({kind})");
+    }
+    let _ = writeln!(out, " · {line_count} lines · {first}");
+}
+
+/// Outline rows cap the first line so one huge line cannot defeat the
+/// navigational view; truncation backs off to a char boundary.
+const OUTLINE_FIRST_LINE_BYTES: usize = 80;
+
+/// The trimmed first source line, capped at [`OUTLINE_FIRST_LINE_BYTES`].
+fn outline_first_line(source: &str) -> &str {
+    let first = crate::fs::logical_lines(source)
+        .first()
+        .map(|line| line.trim())
+        .unwrap_or("");
+    &first[..first.floor_char_boundary(OUTLINE_FIRST_LINE_BYTES)]
+}
+
+/// Append the fenced source block of a cell; full detail numbers each line
+/// (the numbers `cell_set_source` line ranges refer to), brief shows the
+/// first [`BRIEF_SOURCE_LINES`] lines raw.
+fn write_source_block(out: &mut String, cell_type: &str, lines: &[&str], detail: Detail) {
+    let language = match cell_type {
+        "code" => "python",
+        "markdown" => "markdown",
+        _ => "text",
+    };
+    let _ = writeln!(out, "```{language}");
+    let shown = match detail {
+        Detail::Full => lines.len(),
+        Detail::Brief | Detail::Outline => lines.len().min(BRIEF_SOURCE_LINES),
+    };
+    for (number, line) in lines.iter().take(shown).enumerate() {
+        match detail {
+            Detail::Full => {
+                let _ = writeln!(out, "{:>4} | {line}", number + 1);
+            }
+            Detail::Brief | Detail::Outline => {
+                let _ = writeln!(out, "{line}");
+            }
+        }
+    }
+    if shown < lines.len() {
+        let _ = writeln!(
+            out,
+            "... {} more lines (use detail=full)",
+            lines.len() - shown
+        );
+    }
+    out.push_str("```\n");
+}
+
+/// Unified diff between two source texts, used by `cell_edit`.
+pub fn unified_diff(old: &str, new: &str) -> String {
+    let diff = TextDiff::from_lines(old, new);
+    // Every line of each side is emitted at most once (equal lines exactly
+    // once), so the two input lengths are a good capacity bound.
+    let mut out = String::with_capacity(old.len() + new.len());
+    for change in diff.iter_all_changes() {
+        let sign = match change.tag() {
+            ChangeTag::Delete => '-',
+            ChangeTag::Insert => '+',
+            ChangeTag::Equal => ' ',
+        };
+        out.push(sign);
+        out.push_str(change.value());
+        if !change.value().ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// The JSON representation of the notebook for `format=json` results.
+pub fn notebook_json(
+    path: &str,
+    revision: &str,
+    notebook: &AnyNotebook,
+    detail: Detail,
+    with_outputs: WithOutputs,
+    window: Window,
+) -> Value {
+    let cells: Vec<Value> = window
+        .cells(notebook.cells())
+        .map(|(index, cell)| match detail {
+            Detail::Outline => outline_cell_json(index, cell),
+            _ => cell_json(index, cell, with_outputs),
+        })
+        .collect();
+    json!({
+        "path": path,
+        "revision": revision,
+        "format": notebook.format_label(),
+        "cell_count": notebook.cells().len(),
+        "range": [window.start, window.end],
+        "cells": cells,
+    })
+}
+
+fn outline_cell_json(index: usize, cell: &Cell) -> Value {
+    let source = cell.source_text();
+    json!({
+        "index": index,
+        "cell_type": cell.cell_type,
+        "kind": cell.block_label(),
+        "line_count": logical_line_count(&source),
+        "first_line": outline_first_line(&source),
+    })
+}
+
+/// Export a notebook as a standalone markdown document: markdown cells
+/// verbatim, other cells fenced, outputs blockquoted. Binary outputs and
+/// Jupyter attachments are not exported; each is reported in the returned
+/// warnings, so a conversion never loses content silently.
+pub fn markdown_export(notebook: &AnyNotebook) -> (String, Vec<String>) {
+    let mut out = String::new();
+    let mut warnings = Vec::new();
+    for (index, cell) in notebook.cells().iter().enumerate() {
+        let source = cell.source_text();
+        warn_attachments(index, cell, &mut warnings);
+        if cell.is_markdown() {
+            let _ = writeln!(out, "{}\n", source.trim_end());
+            continue;
+        }
+        let language = if cell.is_code() { "python" } else { "text" };
+        let fence = code_fence(&source);
+        let _ = writeln!(out, "{fence}{language}\n{}\n{fence}", source.trim_end());
+        output::export_outputs(&mut out, index, cell, &mut warnings);
+    }
+    (out, warnings)
+}
+
+/// The shortest backtick fence `source` cannot close from the inside: at
+/// least three backticks, one more than the longest backtick run in the
+/// source (CommonMark's rule for fenced blocks).
+fn code_fence(source: &str) -> String {
+    let longest_run = source
+        .split(|character: char| character != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    "`".repeat((longest_run + 1).max(3))
+}
+
+/// Jupyter attachments (images embedded in cell metadata) have no place in a
+/// standalone markdown document; report them so the export never loses
+/// content silently. Direct `extra` read: no typed accessor exists for
+/// attachments.
+fn warn_attachments(index: usize, cell: &Cell, warnings: &mut Vec<String>) {
+    let Some(attachments) = cell
+        .extra
+        .get("attachments")
+        .and_then(|value| value.as_object())
+    else {
+        return;
+    };
+    if attachments.is_empty() {
+        return;
+    }
+    let names: Vec<&str> = attachments.keys().map(String::as_str).collect();
+    warnings.push(format!(
+        "cell {index}: attachments not exported ({})",
+        names.join(", ")
+    ));
+}
+
+fn cell_json(index: usize, cell: &Cell, with_outputs: WithOutputs) -> Value {
+    // Bind the concatenated source once: both `line_count` and `"source"`
+    // derive from it (concatenating per cell is the expensive part).
+    let source = cell.source_text();
+    let line_count = logical_line_count(&source);
+    let mut value = json!({
+        "index": index,
+        "cell_type": cell.cell_type,
+        "id": cell.id(),
+        "name": cell.marimo_name(),
+        "execution_count": cell.raw_execution_count(),
+        "line_count": line_count,
+        "source": source,
+    });
+    // Outputs render for code cells only; `None` never reaches the JSON.
+    let cell_outputs = || cell.outputs().to_vec();
+    match with_outputs {
+        WithOutputs::Summary if cell.is_code() => {
+            value["outputs"] = Value::String(summarize(&cell_outputs()));
+        }
+        WithOutputs::Full if cell.is_code() => {
+            value["outputs"] = Value::Array(cell_outputs());
+        }
+        _ => {}
+    }
+    value
+}
+
+/// Number of lines [`crate::fs::logical_lines`] would yield, in one byte
+/// scan and without allocating the line slice: every `'\n'` terminates one
+/// line, and a non-empty text not ending in `'\n'` has one unterminated
+/// final line. Empty text has no lines.
+fn logical_line_count(text: &str) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let terminators = text.bytes().filter(|byte| *byte == b'\n').count();
+    terminators + usize::from(!text.ends_with('\n'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The allocation-free counter must agree with the slice-building
+    /// original on every edge shape: empty text, unterminated final line,
+    /// bare and doubled terminators, CRLF.
+    #[test]
+    fn logical_line_count_matches_logical_lines() {
+        for text in [
+            "", "a", "a\n", "a\nb", "a\r\nb\n", "\n", "\n\n", "\r", "\r\n", "a\n\nb\n", "a\r\nb",
+        ] {
+            assert_eq!(
+                logical_line_count(text),
+                crate::fs::logical_lines(text).len(),
+                "line count mismatch for {text:?}"
+            );
+        }
+    }
+}

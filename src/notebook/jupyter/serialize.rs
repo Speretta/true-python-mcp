@@ -218,7 +218,6 @@ fn push_indent(out: &mut String, depth: usize) {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
 mod tests {
     use super::*;
 

@@ -25,7 +25,7 @@ tpmcp answers:
 
 ````markdown
 notebook_check: examples/demo/cycle.py
-format: marimo 0.25.1 · revision: afabafff15ed6aaf
+format: marimo 0.25.1 · revision: b3:afabafff15ed6aaf
 1 finding(s): 1 error(s), 0 warning(s), 0 info
 
 - error cell 0 `cycle`: cells [0, 1] form a dependency cycle via a, b
@@ -51,7 +51,7 @@ tpmcp answers:
 
 ````markdown
 notebook: examples/demo/cycle.py
-revision: afabafff15ed6aaf
+revision: b3:afabafff15ed6aaf
 cells: 2 (2 code, 0 markdown) · marimo 0.25.1
 
 ### [0] code · 1 lines
@@ -79,7 +79,7 @@ The LLM replaces all of cell 1, sending the revision from the read:
     "path": "examples/demo/cycle.py",
     "cell": 1,
     "source": "b = 10",
-    "revision": "afabafff15ed6aaf"
+    "revision": "b3:afabafff15ed6aaf"
   }
 }
 ````
@@ -87,17 +87,21 @@ The LLM replaces all of cell 1, sending the revision from the read:
 tpmcp answers:
 
 ````markdown
-updated source of cell 1
+updated source of cell 1 (0-based)
 path: examples/demo/cycle.py
-revision: 4bd5ac6f7271df02
+revision: b3:97be17d1d030d20a
 
 ### [1] code · 1 lines
 ```python
    1 | b = 10
 ```
+
+bytes: 9 -> 6 (1 line(s))
 ````
 
-The edit went through and the file got a new revision, `4bd5ac6f7271df02`.
+The edit went through and the file got a new revision,
+`b3:97be17d1d030d20a`. The edited cell's signature was refreshed with its
+new source: it no longer takes `a`.
 
 ## Step 4: Verify the fix (`notebook_check`)
 
@@ -116,16 +120,16 @@ tpmcp answers:
 
 ````markdown
 notebook_check: examples/demo/cycle.py
-format: marimo 0.25.1 · revision: 4bd5ac6f7271df02
-2 finding(s): 0 error(s), 0 warning(s), 2 info
+format: marimo 0.25.1 · revision: b3:97be17d1d030d20a
+1 finding(s): 0 error(s), 0 warning(s), 1 info
 
 - info cell 0 `stale-return`: cell 0 returns [a] but marimo would regenerate []; the return is refreshed on marimo's next save
-- info cell 1 `stale-signature`: cell 1 takes (a) but marimo would regenerate (); the signature is refreshed on marimo's next save
 ````
 
-Zero errors; the cycle is gone. The two info findings report drift: cell 1
-still says `def _(a):` although it no longer uses `a`. tpmcp does not rewrite
-signatures (marimo refreshes them on its next save); the file runs fine.
+Zero errors; the cycle is gone. One info finding remains: cell 0 still returns
+`[a]`, although the edited cell no longer uses `a`. The edit refreshed cell
+1's signature to `def _():`; tpmcp leaves the unedited cell 0 alone, and
+marimo refreshes its return on the next save. The file runs fine.
 
 ## Step 5: Lint the file (`ruff_check`)
 
@@ -144,7 +148,7 @@ tpmcp answers:
 
 ````markdown
 ruff check: examples/demo/cycle.py
-revision: 4bd5ac6f7271df02
+revision: b3:97be17d1d030d20a
 no issues found
 ````
 
@@ -157,11 +161,13 @@ The file changed like this (`diff -u` against the original):
 ````diff
 --- a/examples/demo/cycle.py
 +++ b/examples/demo/cycle.py
-@@ -12,7 +12,7 @@
+@@ -11,8 +11,8 @@
+ 
  
  @app.cell
- def _(a):
+-def _(a):
 -    b = a + 1
++def _():
 +    b = 10
      return (b,)
  

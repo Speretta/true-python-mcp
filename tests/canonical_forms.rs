@@ -20,20 +20,19 @@
 //!   the current serde_json (it matches Python's `repr`); the beyond-u64
 //!   integers are what normalize on first write.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
-mod common;
+use tpmcp_test_support::{Must, MustErr, fail, ground_truth_python, run_python};
 
-use common::{ground_truth_python, run_python};
 use tpmcp::notebook::{JupyterNotebook, Notebook, Severity};
 
 fn read(path: &str) -> String {
-    std::fs::read_to_string(path).unwrap_or_else(|error| panic!("cannot read {path}: {error}"))
+    std::fs::read_to_string(path)
+        .unwrap_or_else(|error| fail(format!("cannot read {path}: {error}")))
 }
 
 /// (severity, cell, code) triples of a document's findings.
 fn codes(content: &str) -> Vec<(Severity, Option<usize>, String)> {
     JupyterNotebook::parse(content)
-        .unwrap()
+        .must()
         .check()
         .into_iter()
         .map(|finding| (finding.severity, finding.cell, finding.code))
@@ -49,7 +48,7 @@ fn crlf_structured_notebook_normalizes_to_lf_once() {
     assert!(original.contains("\r\n"), "fixture must be CRLF-structured");
 
     let normalized = JupyterNotebook::parse(&original)
-        .unwrap()
+        .must()
         .to_string_canonical();
     // The normalization lands exactly on the LF corpus file it was generated
     // from, and no CR survives anywhere.
@@ -57,7 +56,7 @@ fn crlf_structured_notebook_normalizes_to_lf_once() {
     assert!(!normalized.contains('\r'));
 
     let again = JupyterNotebook::parse(&normalized)
-        .unwrap()
+        .must()
         .to_string_canonical();
     assert_eq!(again, normalized, "normalization must be idempotent");
 }
@@ -76,7 +75,7 @@ fn exotic_numbers_normalize_once_then_are_stable() {
     );
 
     let normalized = JupyterNotebook::parse(&original)
-        .unwrap()
+        .must()
         .to_string_canonical();
     assert_ne!(
         normalized, original,
@@ -118,18 +117,16 @@ fn exotic_numbers_normalize_once_then_are_stable() {
     );
 
     let again = JupyterNotebook::parse(&normalized)
-        .unwrap()
+        .must()
         .to_string_canonical();
     assert_eq!(again, normalized, "normalization must be idempotent");
 
     // A float spelled WITHOUT the '+' is the same number in a non-canonical
     // form: it normalizes once to serde_json's spelling, then stabilizes.
     let inline = r#"{"nbformat": 4, "nbformat_minor": 5, "metadata": {"n": 1e30}, "cells": []}"#;
-    let once = JupyterNotebook::parse(inline)
-        .unwrap()
-        .to_string_canonical();
+    let once = JupyterNotebook::parse(inline).must().to_string_canonical();
     assert!(once.contains("\"n\": 1e+30"), "{once}");
-    let twice = JupyterNotebook::parse(&once).unwrap().to_string_canonical();
+    let twice = JupyterNotebook::parse(&once).must().to_string_canonical();
     assert_eq!(twice, once);
 
     // The fixture is schema-clean on both sides of the normalization.
@@ -144,7 +141,7 @@ fn float_version_fields_report_the_value_found() {
     let error = JupyterNotebook::parse(
         r#"{"nbformat": 4.0, "nbformat_minor": 5, "cells": [], "metadata": {}}"#,
     )
-    .unwrap_err();
+    .must_err();
     assert!(error.contains("nbformat"), "{error}");
     assert!(error.contains("4.0"), "{error}");
     assert!(
@@ -152,27 +149,27 @@ fn float_version_fields_report_the_value_found() {
         "a present field must not be reported missing: {error}"
     );
 
-    let error = JupyterNotebook::parse(r#"{"nbformat": 4, "nbformat_minor": 5.0, "cells": []}"#)
-        .unwrap_err();
+    let error =
+        JupyterNotebook::parse(r#"{"nbformat": 4, "nbformat_minor": 5.0, "cells": []}"#).must_err();
     assert!(error.contains("nbformat_minor"), "{error}");
     assert!(error.contains("5.0"), "{error}");
     assert!(!error.contains("missing"), "{error}");
 
     // Non-numeric present values quote what was found.
-    let error = JupyterNotebook::parse(r#"{"nbformat": "4", "nbformat_minor": 5, "cells": []}"#)
-        .unwrap_err();
+    let error =
+        JupyterNotebook::parse(r#"{"nbformat": "4", "nbformat_minor": 5, "cells": []}"#).must_err();
     assert!(error.contains(r#""4""#), "{error}");
     assert!(!error.contains("missing"), "{error}");
 
     // Genuinely missing fields keep the long-standing text (also asserted by
     // the frozen tests/roundtrip.rs), and integer versions keep theirs.
-    let error = JupyterNotebook::parse(r#"{"nbformat_minor": 5, "cells": []}"#).unwrap_err();
+    let error = JupyterNotebook::parse(r#"{"nbformat_minor": 5, "cells": []}"#).must_err();
     assert!(
         error.contains(r#"missing integer field "nbformat""#),
         "{error}"
     );
     let error =
-        JupyterNotebook::parse(r#"{"nbformat": 3, "nbformat_minor": 0, "cells": []}"#).unwrap_err();
+        JupyterNotebook::parse(r#"{"nbformat": 3, "nbformat_minor": 0, "cells": []}"#).must_err();
     assert!(error.contains("unsupported nbformat version 3"), "{error}");
 }
 
@@ -222,7 +219,7 @@ fn output_shapes_follow_the_official_schema() {
     assert!(codes(&notebook_with_output(STREAM_ODD_NAME)).is_empty());
     // A non-string stream name flags exactly one outputs error.
     let findings = JupyterNotebook::parse(&notebook_with_output(STREAM_NUMERIC_NAME))
-        .unwrap()
+        .must()
         .check();
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(findings[0].code, "outputs");
@@ -264,7 +261,7 @@ except nbformat.ValidationError:
     print("invalid")
 "#;
     let dir = std::env::temp_dir().join(format!("tpmcp-canonical-forms-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).must();
     for (name, content, expect_valid) in [
         (
             "execute_result_null_count.ipynb",
@@ -283,8 +280,8 @@ except nbformat.ValidationError:
         ),
     ] {
         let path = dir.join(name);
-        std::fs::write(&path, &content).unwrap();
-        let verdict = run_python(&py, VALIDATE, &[path.to_str().unwrap()]);
+        std::fs::write(&path, &content).must();
+        let verdict = run_python(&py, VALIDATE, &[path.to_str().must()]);
         assert_eq!(
             verdict.trim() == "valid",
             expect_valid,
@@ -307,8 +304,8 @@ except nbformat.ValidationError:
 /// index order, and leaves non-code cells alone.
 #[test]
 fn clear_outputs_all_clears_in_index_order() {
-    let mut notebook = JupyterNotebook::parse(&read("tests/data/schema_issues.ipynb")).unwrap();
-    let cleared = notebook.clear_outputs(None).unwrap();
+    let mut notebook = JupyterNotebook::parse(&read("tests/data/schema_issues.ipynb")).must();
+    let cleared = notebook.clear_outputs(None).must();
     // schema_issues.ipynb: cells 1 and 2 are the code cells.
     assert_eq!(cleared, vec![1, 2]);
     for index in cleared {

@@ -13,6 +13,9 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   TPMCP_GROUND_TRUTH_PYTHON: /tmp/nbenv/bin/python
   TPMCP_GROUND_TRUTH_TY: /tmp/nbenv/bin/ty
@@ -26,12 +29,16 @@ jobs:
       # The only actions we use are first-party; they run on the runner's
       # Node 24 runtime.
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/cargo-cache
       # No Node-based setup actions: the runner image already ships a stable
       # Rust toolchain with clippy and rustfmt, and uv installs via shell.
-      - name: Install uv
+      - name: Install uv (pinned, checksum-verified)
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
+          curl -LsSf -o "$RUNNER_TEMP/uv-install.sh" https://astral.sh/uv/0.13.7/install.sh
+          echo "d263ee68314cf5bea36b08e6bd9e2c4563240d7adb73756cf33af5c199b92db4  $RUNNER_TEMP/uv-install.sh" | sha256sum -c -
+          sh "$RUNNER_TEMP/uv-install.sh"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       # Ground-truth tracks the LATEST nbformat and marimo on every run:
       # the byte-exact serializer oracle and the graph findings are
@@ -44,11 +51,14 @@ jobs:
       - name: Install the ground-truth venv (nbformat + marimo + ty)
         run: |
           uv venv --python 3.12 /tmp/nbenv
-          uv pip install --python /tmp/nbenv/bin/python nbformat marimo ty==0.0.18
+          uv pip install --python /tmp/nbenv/bin/python nbformat marimo ty==0.0.19
       # Official nextest binary via curl; no third-party GitHub Actions
       # beyond checkout and cache (house rule).
-      - name: Install cargo-nextest
-        run: curl -LsSf https://get.nexte.st/latest/linux | tar zxf - -C "$HOME/.cargo/bin"
+      - name: Install cargo-nextest (pinned, checksum-verified)
+        run: |
+          curl -LsSf -o "$RUNNER_TEMP/nextest.tar.gz" https://get.nexte.st/0.9.148/linux
+          echo "223ba936714cc861a9cdedad5a8eb664dfdd69d6fbdf6cea6aa8184f523290dc  $RUNNER_TEMP/nextest.tar.gz" | sha256sum -c -
+          tar zxf "$RUNNER_TEMP/nextest.tar.gz" -C "$HOME/.cargo/bin"
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       # Date-derived seed: same-day reruns replay identical cases (no
@@ -67,9 +77,14 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v5
-      - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
-      - run: cargo audit
+        with:
+          persist-credentials: false
+      - name: Install cargo-audit (pinned)
+        run: cargo install cargo-audit --version 0.22.2 --locked
+      # --deny warnings fails on unmaintained, unsound and yanked advisories
+      # too. The allowlist and its evidence live in .cargo/audit.toml; a new
+      # advisory must be fixed, not appended silently.
+      - run: cargo audit --deny warnings
 
   # Cargo.toml declares rust-version; this job is the only place that
   # compiles with it. Check only: clippy and the suite ride the stable job.
@@ -77,6 +92,8 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/cargo-cache
         with:
           suffix: msrv
@@ -98,11 +115,15 @@ jobs:
       TPMCP_REQUIRE_GROUND_TRUTH: "1"
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/cargo-cache
-      - name: Install uv
+      - name: Install uv (pinned, checksum-verified)
         shell: bash
         run: |
-          curl -LsSf https://astral.sh/uv/install.sh | sh
+          curl -LsSf -o "$RUNNER_TEMP/uv-install.sh" https://astral.sh/uv/0.13.7/install.sh
+          echo "d263ee68314cf5bea36b08e6bd9e2c4563240d7adb73756cf33af5c199b92db4  $RUNNER_TEMP/uv-install.sh" | sha256sum -c -
+          sh "$RUNNER_TEMP/uv-install.sh"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       # Separate step on purpose: GITHUB_PATH only takes effect with the
       # NEXT step, so calling uv inside the install step dies with 127
@@ -111,16 +132,19 @@ jobs:
         shell: bash
         run: |
           uv venv --python 3.12 "$RUNNER_TEMP/nbenv"
-          uv pip install --python "$RUNNER_TEMP/nbenv/Scripts/python.exe" nbformat marimo ty==0.0.18
+          uv pip install --python "$RUNNER_TEMP/nbenv/Scripts/python.exe" nbformat marimo ty==0.0.19
       - name: Point the ground-truth env at the venv and a job-local lock dir
         shell: bash
         run: |
           echo "TPMCP_GROUND_TRUTH_PYTHON=$RUNNER_TEMP/nbenv/Scripts/python.exe" >> "$GITHUB_ENV"
           echo "TPMCP_GROUND_TRUTH_TY=$RUNNER_TEMP/nbenv/Scripts/ty.exe" >> "$GITHUB_ENV"
           echo "TPMCP_LOCK_DIR=$RUNNER_TEMP/tpmcp-locks" >> "$GITHUB_ENV"
-      - name: Install cargo-nextest
+      - name: Install cargo-nextest (pinned, checksum-verified)
         shell: bash
-        run: curl -LsSf https://get.nexte.st/latest/windows-tar | tar zxf - -C "$HOME/.cargo/bin"
+        run: |
+          curl -LsSf -o "$RUNNER_TEMP/nextest.tar.gz" https://get.nexte.st/0.9.148/windows-tar
+          echo "bef17504bed9d4994cf860c122e84a90d613b92e6d89584fa9e28bd53ad42e15  $RUNNER_TEMP/nextest.tar.gz" | sha256sum -c -
+          tar zxf "$RUNNER_TEMP/nextest.tar.gz" -C "$HOME/.cargo/bin"
       - name: Seed the property suite deterministically for the day
         shell: bash
         run: echo "PROPTEST_RNG_SEED=$(date -u +%Y%j)" >> "$GITHUB_ENV"

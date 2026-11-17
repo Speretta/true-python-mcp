@@ -1,0 +1,325 @@
+//! The reactive graph: analyzed cells, name indexes, and dependency edges,
+//! everything the finding passes read. Built once per check.
+
+mod cycles;
+mod summary;
+
+pub(super) use summary::GraphSummary;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+use self::cycles::cycles;
+use super::check::header::{Node, cells_list, parse_params, parse_return};
+use super::scope::CellInfo;
+use super::{CellMeta, Kind, MarimoNotebook};
+use crate::notebook::{Finding, Severity};
+
+pub(super) struct Graph {
+    /// The name sets the same analysis pass produced; drift reads them instead
+    /// of re-analyzing the notebook.
+    summary: GraphSummary,
+    /// Analyzed Python cells by index (SQL cells excluded, like marimo).
+    nodes: BTreeMap<usize, Node>,
+    setup_index: Option<usize>,
+    /// Broken cells and unparsable bodies, in cell order.
+    pub(super) syntax_findings: Vec<Finding>,
+    /// Name -> defining / referring / deleting cells.
+    definers: BTreeMap<String, Vec<usize>>,
+    referrers: BTreeMap<String, Vec<usize>>,
+    deleters: BTreeMap<String, Vec<usize>>,
+    /// marimo's `compute_edges_for_cell`: cell -> the cells it depends on.
+    parents: HashMap<usize, Vec<usize>>,
+}
+
+impl Graph {
+    pub(super) fn build(notebook: &MarimoNotebook, mut summary: GraphSummary) -> Self {
+        // The per-cell analysis travels with the summary; move it out so each
+        // node can own its `CellInfo` without a re-analysis or a clone.
+        let mut infos = std::mem::take(&mut summary.infos);
+        let mut graph = Self {
+            summary,
+            nodes: BTreeMap::new(),
+            setup_index: None,
+            syntax_findings: Vec::new(),
+            definers: BTreeMap::new(),
+            referrers: BTreeMap::new(),
+            deleters: BTreeMap::new(),
+            parents: HashMap::new(),
+        };
+        graph.build_nodes(notebook, &mut infos);
+        graph.index_names();
+        graph.compute_edges();
+        graph
+    }
+
+    /// Analyze every cell into a node, collecting syntax findings and the
+    /// setup / toplevel-name indexes along the way, in cell order. The body
+    /// analysis comes from the summary pass (`infos`), which is consumed here.
+    fn build_nodes(&mut self, notebook: &MarimoNotebook, infos: &mut [Option<CellInfo>]) {
+        for (index, meta) in notebook.metas.iter().enumerate() {
+            match meta.kind {
+                Kind::Broken => {
+                    self.syntax_findings.push(Finding::error(
+                        Some(index),
+                        "syntax-error",
+                        format!(
+                            "cell {index} contains a Python syntax error; marimo cannot run this \
+                             notebook until it is repaired"
+                        ),
+                    ));
+                    continue;
+                }
+                // The runtime registers unparsable cells without compiling them.
+                Kind::Unparsable => continue,
+                Kind::Function | Kind::Class => {}
+                Kind::Setup => self.setup_index = Some(index),
+                Kind::AppCell => {}
+            }
+            let label = match meta.kind {
+                Kind::Setup => "the setup cell".to_string(),
+                _ => format!("cell {index}"),
+            };
+            let info = if meta.md.is_some() {
+                // A markdown cell is exactly `mo.md(constant)`: its only ref is mo.
+                CellInfo {
+                    defs: HashSet::new(),
+                    refs: HashSet::from(["mo".to_string()]),
+                    deleted_refs: HashSet::new(),
+                    is_sql: false,
+                }
+            } else {
+                let Some(info) = infos[index].take() else {
+                    self.syntax_findings.push(Finding::error(
+                        Some(index),
+                        "syntax-error",
+                        format!("cell {index} does not parse as Python"),
+                    ));
+                    continue;
+                };
+                info
+            };
+            if info.is_sql {
+                continue;
+            }
+            self.nodes.insert(index, Node { info, label });
+        }
+    }
+
+    /// Build the name -> defining / referring / deleting cells indexes.
+    fn index_names(&mut self) {
+        for (index, node) in &self.nodes {
+            for name in &node.info.defs {
+                self.definers.entry(name.clone()).or_default().push(*index);
+            }
+            for name in &node.info.refs {
+                self.referrers.entry(name.clone()).or_default().push(*index);
+            }
+            for name in &node.info.deleted_refs {
+                self.deleters.entry(name.clone()).or_default().push(*index);
+            }
+        }
+    }
+
+    /// Dependency edges (marimo's compute_edges_for_cell, Python cells only).
+    fn compute_edges(&mut self) {
+        let empty: Vec<usize> = Vec::new();
+        for (index, node) in &self.nodes {
+            let mut set: BTreeSet<usize> = BTreeSet::new();
+            for name in &node.info.refs {
+                for definer in self.definers.get(name.as_str()).unwrap_or(&empty) {
+                    if definer != index {
+                        set.insert(*definer);
+                    }
+                }
+                for deleter in self.deleters.get(name.as_str()).unwrap_or(&empty) {
+                    if deleter != index {
+                        set.insert(*deleter);
+                    }
+                }
+            }
+            for name in &node.info.deleted_refs {
+                for referrer in self.referrers.get(name.as_str()).unwrap_or(&empty) {
+                    if referrer != index {
+                        set.insert(*referrer);
+                    }
+                }
+            }
+            self.parents.insert(*index, set.into_iter().collect());
+        }
+    }
+
+    /// A name defined by more than one cell, in name order.
+    pub(super) fn multiple_definition_findings(&self) -> Vec<Finding> {
+        let mut findings = Vec::new();
+        for (name, cells) in &self.definers {
+            if cells.len() > 1 {
+                findings.push(Finding::error(
+                    Some(cells[0]),
+                    "multiple-definitions",
+                    format!(
+                        "`{name}` is defined by multiple cells ({}); marimo only keeps one",
+                        cells_list(cells)
+                    ),
+                ));
+            }
+        }
+        findings
+    }
+
+    /// Dependency cycles (strongly connected components), in component order.
+    pub(super) fn cycle_findings(&self) -> Vec<Finding> {
+        let mut findings = Vec::new();
+        for component in cycles(&self.parents) {
+            let mut vars: BTreeSet<&str> = BTreeSet::new();
+            for to in &component {
+                for from in self.parents.get(to).into_iter().flatten() {
+                    if !component.contains(from) {
+                        continue;
+                    }
+                    // from -> to edge: to's refs meet from's defs (or deletes).
+                    for name in &self.nodes[to].info.refs {
+                        if self.nodes[from].info.defs.contains(name) {
+                            vars.insert(name);
+                        }
+                    }
+                    for name in &self.nodes[to].info.deleted_refs {
+                        if self.nodes[from].info.refs.contains(name) {
+                            vars.insert(name);
+                        }
+                    }
+                }
+            }
+            let via = if vars.is_empty() {
+                String::new()
+            } else {
+                format!(" via {}", vars.into_iter().collect::<Vec<_>>().join(", "))
+            };
+            findings.push(Finding::error(
+                Some(component[0]),
+                "cycle",
+                format!(
+                    "cells [{}] form a dependency cycle{via}",
+                    cells_list(&component)
+                ),
+            ));
+        }
+        findings
+    }
+
+    /// The setup cell must not depend on other cells.
+    pub(super) fn setup_root_findings(&self) -> Vec<Finding> {
+        let mut findings = Vec::new();
+        if let Some(setup) = self.setup_index
+            && self.nodes.contains_key(&setup)
+        {
+            let mut ancestors: BTreeSet<usize> = BTreeSet::new();
+            let mut queue: Vec<usize> = self.parents.get(&setup).cloned().unwrap_or_default();
+            while let Some(cell) = queue.pop() {
+                if ancestors.insert(cell) {
+                    queue.extend(self.parents.get(&cell).cloned().unwrap_or_default());
+                }
+            }
+            if !ancestors.is_empty() {
+                let names: BTreeSet<&str> = ancestors
+                    .iter()
+                    .flat_map(|ancestor| self.nodes[ancestor].info.defs.iter())
+                    .filter(|name| self.nodes[&setup].info.refs.contains(*name))
+                    .map(String::as_str)
+                    .collect();
+                findings.push(Finding::error(
+                    Some(setup),
+                    "setup-root",
+                    format!(
+                        "the setup cell must not depend on other cells, but it uses {} \
+                         defined by cells [{}]",
+                        names.into_iter().collect::<Vec<_>>().join(", "),
+                        cells_list(&ancestors.into_iter().collect::<Vec<_>>())
+                    ),
+                ));
+            }
+        }
+        findings
+    }
+
+    /// Informational drift: stale returns and signatures that marimo's own
+    /// save would regenerate, by cell.
+    pub(super) fn drift_findings(&self, notebook: &MarimoNotebook) -> Vec<Finding> {
+        let summary = &self.summary;
+        let mut findings = Vec::new();
+        for (index, node) in &self.nodes {
+            let meta: &CellMeta = &notebook.metas[*index];
+            if !matches!(meta.kind, Kind::AppCell) {
+                continue;
+            }
+            // Stale return: marimo writes `return` with exactly the defs that
+            // are referenced somewhere, sorted.
+            let expected_return = summary.returned(&node.info);
+            let stored_return = meta
+                .return_suffix
+                .as_deref()
+                .map(parse_return)
+                .unwrap_or_default();
+            if !stored_return
+                .iter()
+                .map(String::as_str)
+                .eq(expected_return.iter().copied())
+            {
+                findings.push(Finding::new(
+                    Severity::Info,
+                    Some(*index),
+                    "stale-return",
+                    format!(
+                        "{} returns [{}] but marimo would regenerate [{}]; the return is refreshed \
+                         on marimo's next save",
+                        node.label,
+                        stored_return.join(", "),
+                        expected_return.join(", ")
+                    ),
+                ));
+            }
+            // Stale signature: marimo writes parameters for exactly the refs
+            // that are not allowed (own defs, setup defs, toplevel names,
+            // unshadowed builtins), sorted.
+            let expected_params = summary.params(&node.info);
+            let stored_params = parse_params(&meta.header);
+            if !stored_params
+                .iter()
+                .map(String::as_str)
+                .eq(expected_params.iter().copied())
+            {
+                // The builtin set is approximated as Python 3.13's (see
+                // [`is_marimo_builtin`]); say so only when it actually shaped
+                // this finding, so the assumption is never silent.
+                let mut assumed_builtins: Vec<&str> = node
+                    .info
+                    .refs
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|name| summary.is_unshadowed_builtin(name))
+                    .collect();
+                assumed_builtins.sort_unstable();
+                let builtin_note = if assumed_builtins.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " (assumed builtin {} as of Python 3.13, not the discovered environment)",
+                        assumed_builtins.join(", ")
+                    )
+                };
+                findings.push(Finding::new(
+                    Severity::Info,
+                    Some(*index),
+                    "stale-signature",
+                    format!(
+                        "{} takes ({}) but marimo would regenerate ({}); the signature is refreshed \
+                         on marimo's next save{builtin_note}",
+                        node.label,
+                        stored_params.join(", "),
+                        expected_params.join(", ")
+                    ),
+                ));
+            }
+        }
+        findings
+    }
+}

@@ -40,7 +40,7 @@ tpmcp answers:
 ````markdown
 created notebook with 2 cells
 path: examples/demo/fresh.ipynb
-revision: bac331a9a9284c49
+revision: b3:bac331a9a9284c49
 ````
 
 `cells` (not `from_path`) is the fresh-create path. The extension picks

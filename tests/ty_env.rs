@@ -1,11 +1,16 @@
 //! Python-environment discovery for `ty_check`: the venv lookup, the
 //! ambiguity guard and the explicit `python` parameter.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
-mod common;
+use tpmcp_test_support::{Must, MustErr, scaffold_venv, site_packages_dir, temp_dir};
 
-use common::{codes, scaffold_venv, site_packages_dir, temp_dir};
 use tpmcp::ty;
+
+fn codes(diagnostics: &[tpmcp::ruff::Diagnostic]) -> Vec<String> {
+    diagnostics
+        .iter()
+        .map(|d| d.code.clone().unwrap_or_default())
+        .collect()
+}
 
 /// Cache-invalidation tripwire: the settings cache shares the discovery result
 /// but never the file bytes. Write a clean assignment, check (this populates
@@ -16,16 +21,16 @@ use tpmcp::ty;
 fn cached_settings_still_read_fresh_bytes() {
     let dir = temp_dir("ty-cache-fresh");
     let path = dir.join("fresh.py");
-    std::fs::write(&path, "x: int = 1\n").unwrap();
-    assert!(ty::check_path(&path).unwrap().is_empty());
-    std::fs::write(&path, "x: int = \"oops\"\n").unwrap();
-    let diagnostics = ty::check_path(&path).unwrap();
+    std::fs::write(&path, "x: int = 1\n").must();
+    assert!(ty::check_path(&path).must().is_empty());
+    std::fs::write(&path, "x: int = \"oops\"\n").must();
+    let diagnostics = ty::check_path(&path).must();
     assert_eq!(
         codes(&diagnostics),
         vec!["invalid-assignment".to_string()],
         "a cached-settings check must read the file's fresh bytes"
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }
 
 /// The ancestor walk: a nested file (`root/src/mod.py`) finds `root/.venv` and
@@ -36,17 +41,17 @@ fn cached_settings_still_read_fresh_bytes() {
 fn nested_file_resolves_ancestor_venv() {
     let dir = temp_dir("ty-ancestor");
     let root = dir.join("root");
-    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join("src")).must();
     scaffold_venv(&root, ".venv", "somepkg");
     let path = root.join("src/mod.py");
-    std::fs::write(&path, "import somepkg\n").unwrap();
+    std::fs::write(&path, "import somepkg\n").must();
 
-    let diagnostics = ty::check_path(&path).unwrap();
+    let diagnostics = ty::check_path(&path).must();
     assert!(
         !codes(&diagnostics).iter().any(|c| c == "unresolved-import"),
         "the nested file must resolve the ancestor venv: {diagnostics:?}"
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }
 
 /// Two virtual environments in the chain with no explicit signal (no `python`,
@@ -56,19 +61,19 @@ fn nested_file_resolves_ancestor_venv() {
 fn multiple_ancestor_venvs_are_ambiguous() {
     let dir = temp_dir("ty-ambiguous");
     let root = dir.join("root");
-    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&root).must();
     scaffold_venv(&root, ".venv", "pkg_a");
     scaffold_venv(&root, "venv", "pkg_b");
     let path = root.join("mod.py");
-    std::fs::write(&path, "import pkg_a\n").unwrap();
+    std::fs::write(&path, "import pkg_a\n").must();
 
-    let error = ty::check_path(&path).unwrap_err();
+    let error = ty::check_path(&path).must_err();
     assert_eq!(error.kind(), "analysis_error");
     assert!(
         error.to_string().contains("ambiguous Python environment"),
         "{error}"
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }
 
 /// An explicit `python` param pointing at a venv root resolves that venv's
@@ -77,23 +82,22 @@ fn multiple_ancestor_venvs_are_ambiguous() {
 fn explicit_python_param_resolves_venv() {
     let dir = temp_dir("ty-python-param");
     let root = dir.join("root");
-    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&root).must();
     let venv = scaffold_venv(&root, ".venv", "somepkg");
 
     // The file lives outside `root` so no ancestor walk can find `root/.venv`.
     let other = dir.join("other");
-    std::fs::create_dir_all(&other).unwrap();
+    std::fs::create_dir_all(&other).must();
     let path = other.join("mod.py");
-    std::fs::write(&path, "import somepkg\n").unwrap();
+    std::fs::write(&path, "import somepkg\n").must();
 
-    let snapshot = tpmcp::fs::read(&path).unwrap();
-    let diagnostics =
-        ty::check_snapshot_with_python(&path, &snapshot, Some(venv.as_path())).unwrap();
+    let snapshot = tpmcp::fs::read(&path).must();
+    let diagnostics = ty::check_snapshot_with_python(&path, &snapshot, Some(venv.as_path())).must();
     assert!(
         !codes(&diagnostics).iter().any(|c| c == "unresolved-import"),
         "the explicit python param must resolve the venv: {diagnostics:?}"
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }
 
 /// The discovered venv's `pyvenv.cfg` `version` key drives the checker's target
@@ -108,17 +112,17 @@ fn venv_python_version_drives_syntax() {
 
     // A 3.13 venv parses the PEP 695 statement.
     let root313 = dir.join("root313");
-    std::fs::create_dir_all(&root313).unwrap();
+    std::fs::create_dir_all(&root313).must();
     let venv313 = root313.join(".venv");
-    std::fs::create_dir_all(site_packages_dir(&venv313, "3.13")).unwrap();
+    std::fs::create_dir_all(site_packages_dir(&venv313, "3.13")).must();
     std::fs::write(
         venv313.join("pyvenv.cfg"),
         format!("home = {}\nversion = 3.13\n", root313.display()),
     )
-    .unwrap();
+    .must();
     let path313 = root313.join("mod.py");
-    std::fs::write(&path313, source).unwrap();
-    let diagnostics = ty::check_path(&path313).unwrap();
+    std::fs::write(&path313, source).must();
+    let diagnostics = ty::check_path(&path313).must();
     assert!(
         !codes(&diagnostics).iter().any(|c| c == "invalid-syntax"),
         "PEP 695 syntax must parse under a 3.13 venv: {diagnostics:?}"
@@ -126,21 +130,21 @@ fn venv_python_version_drives_syntax() {
 
     // A 3.11 venv rejects the same statement.
     let root311 = dir.join("root311");
-    std::fs::create_dir_all(&root311).unwrap();
+    std::fs::create_dir_all(&root311).must();
     let venv311 = root311.join(".venv");
-    std::fs::create_dir_all(site_packages_dir(&venv311, "3.11")).unwrap();
+    std::fs::create_dir_all(site_packages_dir(&venv311, "3.11")).must();
     std::fs::write(
         venv311.join("pyvenv.cfg"),
         format!("home = {}\nversion = 3.11\n", root311.display()),
     )
-    .unwrap();
+    .must();
     let path311 = root311.join("mod.py");
-    std::fs::write(&path311, source).unwrap();
-    let diagnostics = ty::check_path(&path311).unwrap();
+    std::fs::write(&path311, source).must();
+    let diagnostics = ty::check_path(&path311).must();
     assert!(
         codes(&diagnostics).iter().any(|c| c == "invalid-syntax"),
         "PEP 695 syntax must be a syntax error under a 3.11 venv: {diagnostics:?}"
     );
 
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }

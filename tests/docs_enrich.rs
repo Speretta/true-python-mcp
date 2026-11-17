@@ -1,14 +1,12 @@
 //! Docstring enrichment and doctests: the real CPython source fallback, the
 //! missing-docstring note, and doctest extraction. Sibling of tests/docs.rs.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
-mod common;
+use tpmcp_test_support::{Must, Server, fail, ground_truth_python, temp_dir};
+
+const BIN: &str = env!("CARGO_BIN_EXE_tpmcp");
 
 use std::path::Path;
 
-use common::ground_truth_python;
-use common::server::Server;
-use common::temp_dir;
 use serde_json::json;
 use tpmcp::docs::{resolve_symbol, resolve_symbol_with_python};
 
@@ -22,7 +20,7 @@ fn enriches_docstring_from_real_source() {
     let dir = temp_dir("docs-enrich");
     let symbol =
         resolve_symbol_with_python("antigravity.geohash", Some(&dir), Some(Path::new(&python)))
-            .unwrap();
+            .must();
     assert_eq!(symbol.kind, "function");
     assert_eq!(symbol.docstring_source, "source", "note: {:?}", symbol.note);
     assert!(
@@ -35,7 +33,7 @@ fn enriches_docstring_from_real_source() {
         symbol.note
     );
     assert!(symbol.note.is_none(), "enriched symbols carry no note");
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }
 
 /// A symbol with no docstring anywhere returns an honest note, never a bare
@@ -43,33 +41,33 @@ fn enriches_docstring_from_real_source() {
 #[test]
 fn missing_docstring_returns_a_note() {
     let dir = temp_dir("docs-note");
-    std::fs::write(dir.join("mymod.py"), "def no_docs():\n    pass\n").unwrap();
-    let symbol = resolve_symbol("mymod.no_docs", Some(&dir)).unwrap();
+    std::fs::write(dir.join("mymod.py"), "def no_docs():\n    pass\n").must();
+    let symbol = resolve_symbol("mymod.no_docs", Some(&dir)).must();
     assert_eq!(symbol.kind, "function");
     assert!(symbol.docstring.is_none(), "should have no docstring");
     assert_eq!(symbol.docstring_source, "none");
     let note = symbol
         .note
         .as_deref()
-        .expect("a missing docstring must carry a note, not a silent None");
+        .must_msg("a missing docstring must carry a note, not a silent None");
     assert_eq!(
         note, "no docstring: the definition has none",
         "a plain .py definition is neither a C extension nor a bare stub"
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }
 
 /// The note reaches the JSON wire when a docstring is missing.
 #[test]
 fn missing_docstring_note_over_the_wire() {
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     let dir = temp_dir("docs-note-wire");
-    std::fs::write(dir.join("mymod.py"), "def no_docs():\n    pass\n").unwrap();
+    std::fs::write(dir.join("mymod.py"), "def no_docs():\n    pass\n").must();
     let (err, text, sc) = server.call(
         "py_docs",
         json!({
             "symbol": "mymod.no_docs",
-            "path": dir.to_str().unwrap(),
+            "path": dir.to_str().must(),
             "format": "json"
         }),
     );
@@ -78,9 +76,9 @@ fn missing_docstring_note_over_the_wire() {
     assert_eq!(sc["docstring_source"], "none");
     let note = sc["note"]
         .as_str()
-        .unwrap_or_else(|| panic!("a missing docstring must carry a note: {sc}"));
+        .unwrap_or_else(|| fail(format!("a missing docstring must carry a note: {sc}")));
     assert!(note.contains("no docstring"), "{note}");
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }
 
 /// `py_docs` and `py_module_members` disclose the environment they resolved
@@ -89,7 +87,7 @@ fn missing_docstring_note_over_the_wire() {
 /// version assumption.
 #[test]
 fn docs_disclose_python_target() {
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
 
     let (err, text, sc) = server.call("py_docs", json!({"symbol": "json.dumps", "format": "json"}));
     assert!(!err, "{text}");
@@ -157,11 +155,11 @@ fn resolves_function_doctest() {
         dir.join("mymod.py"),
         "def add(a, b):\n    \"\"\"Add two numbers.\n\n    >>> add(1, 2)\n    3\n    \"\"\"\n    return a + b\n",
     )
-    .unwrap();
-    let symbol = resolve_symbol("mymod.add", Some(&dir)).unwrap();
+    .must();
+    let symbol = resolve_symbol("mymod.add", Some(&dir)).must();
     assert_eq!(symbol.kind, "function");
     assert_eq!(symbol.doctest_examples, vec![">>> add(1, 2)\n3"]);
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }
 
 /// A docstring with no doctest produces an empty `doctest_examples` — an honest
@@ -173,41 +171,41 @@ fn docstring_without_doctest_is_empty_list() {
         dir.join("mymod.py"),
         "def no_examples():\n    \"\"\"Just prose.\"\"\"\n    return 1\n",
     )
-    .unwrap();
-    let symbol = resolve_symbol("mymod.no_examples", Some(&dir)).unwrap();
+    .must();
+    let symbol = resolve_symbol("mymod.no_examples", Some(&dir)).must();
     assert!(symbol.doctest_examples.is_empty());
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }
 
 /// The doctest examples reach the wire in both the markdown (`doctests:` section)
 /// and JSON (`doctest_examples`) renderings.
 #[test]
 fn py_docs_doctest_over_the_wire() {
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     let dir = temp_dir("docs-doctest-wire");
     std::fs::write(
         dir.join("mymod.py"),
         "def add(a, b):\n    \"\"\"Add two numbers.\n\n    >>> add(1, 2)\n    3\n    \"\"\"\n    return a + b\n",
     )
-    .unwrap();
+    .must();
 
     let (err, text, sc) = server.call(
         "py_docs",
-        json!({"symbol": "mymod.add", "path": dir.to_str().unwrap(), "format": "json"}),
+        json!({"symbol": "mymod.add", "path": dir.to_str().must(), "format": "json"}),
     );
     assert!(!err, "{text}");
     let doctests = sc["doctest_examples"]
         .as_array()
-        .unwrap_or_else(|| panic!("doctest_examples missing: {sc}"));
+        .unwrap_or_else(|| fail(format!("doctest_examples missing: {sc}")));
     assert_eq!(doctests.len(), 1, "{sc}");
     assert_eq!(doctests[0], ">>> add(1, 2)\n3");
 
     let (err, text, _) = server.call(
         "py_docs",
-        json!({"symbol": "mymod.add", "path": dir.to_str().unwrap()}),
+        json!({"symbol": "mymod.add", "path": dir.to_str().must()}),
     );
     assert!(!err, "{text}");
     assert!(text.contains("doctests:"), "{text}");
     assert!(text.contains(">>> add(1, 2)"), "{text}");
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }

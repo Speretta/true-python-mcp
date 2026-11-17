@@ -1,7 +1,7 @@
 //! Best-effort cleanup of temp files orphaned by hard-killed tpmcp
 //! processes.
 //!
-//! `fs::write` creates `.{pid}.{name}.tpmcp-tmp` next to the target and
+//! `fs::write` creates `.{random}.{name}.tpmcp-tmp` next to the target and
 //! renames it milliseconds later; only a SIGKILL or power loss leaves one
 //! behind. The first write into a directory sweeps it, once per process:
 //! entries matching the temp pattern whose mtime is older than both this
@@ -87,9 +87,9 @@ fn reference_time() -> &'static SystemTime {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
 mod tests {
     use super::*;
+    use tpmcp_test_support::Must;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let unique = blake3::hash(tag.as_bytes()).to_hex()[..8].to_string();
@@ -98,7 +98,7 @@ mod tests {
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(&dir).must();
         dir
     }
 
@@ -108,14 +108,14 @@ mod tests {
         let orphan = dir.join(".424242.old.ipynb.tpmcp-tmp");
         let fresh = dir.join(".424243.fresh.ipynb.tpmcp-tmp");
         let unrelated = dir.join("notes.txt");
-        fs::write(&orphan, b"stale").unwrap();
-        fs::write(&fresh, b"live").unwrap();
-        fs::write(&unrelated, b"keep").unwrap();
+        fs::write(&orphan, b"stale").must();
+        fs::write(&fresh, b"live").must();
+        fs::write(&unrelated, b"keep").must();
         // Age the orphan past the grace period without extra deps.
         {
-            let file = fs::OpenOptions::new().write(true).open(&orphan).unwrap();
+            let file = fs::OpenOptions::new().write(true).open(&orphan).must();
             let times = std::fs::FileTimes::new().set_modified(SystemTime::now() - GRACE * 4);
-            file.set_times(times).unwrap();
+            file.set_times(times).must();
         }
 
         sweep_stale_temps(&dir);
@@ -126,6 +126,6 @@ mod tests {
 
         // Second sweep of the same dir is a no-op by design; a NEW aged
         // orphan therefore survives in this process. Unique dirs per test.
-        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&dir).must();
     }
 }

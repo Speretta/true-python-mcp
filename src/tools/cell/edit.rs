@@ -1,0 +1,210 @@
+//! `cell_edit` and `cell_set_source`: source replacement on one cell.
+
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::CallToolResult;
+use rmcp::{tool, tool_router};
+use serde_json::json;
+
+use crate::error::Error;
+use crate::fs;
+use crate::notebook::{Cell, Notebook};
+use crate::render::{self, Detail, WithOutputs};
+use crate::server::Tpmcp;
+use crate::tools::{apply_edit, blocking, mutation_result, resolve_text_or_file, with_notebook};
+
+use super::request::resolve_index;
+use super::{CellEditArgs, CellSetSourceArgs, preview_line};
+
+#[tool_router(router = cell_edit_router, vis = "pub")]
+impl Tpmcp {
+    #[tool(
+        title = "Edit Cell",
+        description = "Surgically replace exact old_string with new_string inside one cell: \
+                       like an editor's edit tool. old_string must be non-empty and unique \
+                       unless replace_all is set. Returns a unified diff and the new revision; \
+                       outputs and metadata are preserved. Address by 0-based index, Jupyter id or marimo \
+                       name; \"2\" falls back to an index. Example: {\"cell\": 2, \
+                       \"old_string\": \"x = 1\", \"new_string\": \"x = 2\"}.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn cell_edit(
+        &self,
+        Parameters(args): Parameters<CellEditArgs>,
+    ) -> Result<CallToolResult, Error> {
+        blocking(move || {
+            let ((index, diff), new_revision) =
+                with_notebook(&args.path, &args.revision, |notebook| {
+                    let index = resolve_index(notebook.cells(), &args.cell)?;
+                    let source = notebook.cells()[index].source_text().into_owned();
+                    let updated = apply_edit(
+                        &source,
+                        &args.old_string,
+                        &args.new_string,
+                        crate::tools::EditOptions {
+                            replace_all: args.replace_all,
+                            context: &format!("cell {index}"),
+                            mode: crate::tools::EditMode::CellBody,
+                        },
+                    )?;
+                    notebook.set_source(index, &updated)?;
+                    // Report the bytes actually stored, not the pre-mutation
+                    // request: a format normalization must never make the
+                    // answer disagree with the file.
+                    let stored = notebook.cells()[index].source_text().into_owned();
+                    let diff = render::unified_diff(&source, &stored);
+                    Ok((index, diff))
+                })?;
+            Ok(mutation_result(
+                args.format,
+                format!("edited cell {index} (0-based)"),
+                &args.path,
+                &new_revision,
+                || Some(format!("```diff\n{diff}```")),
+                || json!({"cell": index, "diff": diff.as_str()}),
+            ))
+        })
+        .await
+    }
+
+    #[tool(
+        title = "Set Cell Source",
+        description = "Set one cell's source: the whole cell, or the 1-based inclusive range \
+                       start_line..=end_line (notebook_read detail=full shows line numbers). A \
+                       range that covers the entire cell body is a whole-cell replacement; a \
+                       partial range is a literal patch. Provide the source inline or via \
+                       source_file to stream a large payload from disk. Returns the new cell \
+                       source and revision; outputs and metadata are preserved. Address by 0-based index, \
+                       Jupyter id or marimo name; \"2\" falls back to an index. Markdown cells \
+                       take raw Markdown text: choose the markdown cell type and pass the text. \
+                       Do not write `mo.md(...)`; tpmcp adds the wrapper. For a computed value, \
+                       use a code cell whose source is `mo.md(f\"...\")`. Example: {\"cell\": 2, \
+                       \"source\": \"# Title\"}.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn cell_set_source(
+        &self,
+        Parameters(args): Parameters<CellSetSourceArgs>,
+    ) -> Result<CallToolResult, Error> {
+        blocking(move || {
+            let incoming = resolve_text_or_file(
+                args.source,
+                args.source_file.as_deref(),
+                "source",
+                "source_file",
+            )?;
+            let ((index, cell_type, previous, source), new_revision) =
+                with_notebook(&args.path, &args.revision, |notebook| {
+                    let index = resolve_index(notebook.cells(), &args.cell)?;
+                    // The old bytes are part of the answer: a caller replacing
+                    // a cell needs to see whether the new source kept the
+                    // trailing newline, not just its line count.
+                    let previous = notebook.cells()[index].source_text().into_owned();
+                    // A range that names every logical line is the whole body:
+                    // it is a caller-supplied new body, not a literal patch, so
+                    // it takes the same normalization as (None, None). A
+                    // partial range keeps the literal patch contract.
+                    let current_lines = fs::logical_lines(&previous).len();
+                    let (whole_body, updated) = match (args.start_line, args.end_line) {
+                        (None, None) => (true, incoming),
+                        (Some(start), Some(end))
+                            if start <= end && current_lines > 0 && start == 1
+                                && end == current_lines =>
+                        {
+                            (true, incoming)
+                        }
+                        (Some(start), Some(end)) => {
+                            let updated = fs::replace_line_range(
+                                &previous,
+                                start,
+                                end,
+                                &fs::logical_lines(&incoming),
+                            )
+                            .map_err(|message| {
+                                Error::invalid_input(format!("cell {index}: {message}"))
+                            })?;
+                            (false, updated)
+                        }
+                        _ => {
+                            return Err(Error::invalid_input(
+                                "start_line and end_line must be provided together",
+                            ));
+                        }
+                    };
+                    if whole_body {
+                        notebook.set_new_source(index, &updated)?;
+                    } else {
+                        notebook.set_source(index, &updated)?;
+                    }
+                    let cell_type = notebook.cells()[index].cell_type.clone();
+                    let stored = notebook.cells()[index].source_text().into_owned();
+                    Ok((index, cell_type, previous, stored))
+                })?;
+            let line_count = fs::logical_lines(&source).len();
+            let previous_bytes = previous.len();
+            let new_bytes = source.len();
+            let trailing_newline_before = previous.ends_with('\n');
+            let trailing_newline_after = source.ends_with('\n');
+            // The bytes are written exactly as supplied: no newline is ever
+            // added or removed, and the answer makes a trailing-newline
+            // change explicit.
+            let trailing_note = if trailing_newline_before == trailing_newline_after {
+                String::new()
+            } else if trailing_newline_after {
+                "\ntrailing newline: added (the new source ends with a newline, the old one did not)"
+                    .to_string()
+            } else {
+                "\ntrailing newline: removed (the new source does not end with a newline; nothing was added)"
+                    .to_string()
+            };
+            let first_line = preview_line(source.lines().next());
+            let last_line = preview_line(source.lines().last());
+            let preview = Cell::from_text(cell_type, &source);
+            Ok(mutation_result(
+                args.format,
+                format!("updated source of cell {index} (0-based)"),
+                &args.path,
+                &new_revision,
+                || {
+                    let mut rendered = render::cell_markdown(
+                        index,
+                        &preview,
+                        Detail::Full,
+                        WithOutputs::None,
+                        None,
+                    );
+                    rendered.push_str(&format!(
+                        "\nbytes: {previous_bytes} -> {new_bytes} ({line_count} line(s))"
+                    ));
+                    rendered.push_str(&trailing_note);
+                    Some(rendered)
+                },
+                || {
+                    json!({
+                        "cell": index,
+                        "line_count": line_count,
+                        "old_bytes": previous_bytes,
+                        "new_bytes": new_bytes,
+                        "byte_delta": new_bytes as isize - previous_bytes as isize,
+                        "trailing_newline_before": trailing_newline_before,
+                        "trailing_newline_after": trailing_newline_after,
+                        "trailing_newline_changed": trailing_newline_before != trailing_newline_after,
+                        "first_line": first_line,
+                        "last_line": last_line,
+                        "source": source.as_str(),
+                    })
+                },
+            ))
+        })
+        .await
+    }
+}

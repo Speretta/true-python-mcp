@@ -29,7 +29,7 @@ tpmcp answers:
 
 ````markdown
 ruff check: examples/demo/messy.py
-revision: e27ce6a2ecf6cfa0
+revision: b3:e27ce6a2ecf6cfa0
 3 diagnostic(s), 3 fixable
 
 1:8 F401 `os` imported but unused [fixable: safe]
@@ -38,7 +38,7 @@ revision: e27ce6a2ecf6cfa0
 ````
 
 The answer lists three findings and reports the current revision on the
-`revision: e27ce6a2ecf6cfa0` line. Every tpmcp response reports the revision,
+`revision: b3:e27ce6a2ecf6cfa0` line. Every tpmcp response reports the revision,
 so the next call can chain from it. Note the two labels: removing an unused
 import is a safe fix, but removing the unused variable is marked unsafe,
 because deleting code can change behavior.
@@ -53,7 +53,7 @@ The LLM sends:
   "arguments": {
     "path": "examples/demo/messy.py",
     "fix": true,
-    "revision": "e27ce6a2ecf6cfa0"
+    "revision": "b3:e27ce6a2ecf6cfa0"
   }
 }
 ````
@@ -62,7 +62,7 @@ tpmcp answers:
 
 ````markdown
 ruff check: examples/demo/messy.py
-applied automatic fixes · revision: f34960ad3fe50f4a
+applied automatic fixes · revision: b3:f34960ad3fe50f4a
 1 diagnostic(s), 1 fixable
 
 8:5 F841 Local variable `unused` is assigned to but never used [fixable: unsafe]
@@ -85,7 +85,7 @@ The LLM sends:
   "name": "ruff_format",
   "arguments": {
     "path": "examples/demo/messy.py",
-    "revision": "f34960ad3fe50f4a"
+    "revision": "b3:f34960ad3fe50f4a"
   }
 }
 ````
@@ -94,7 +94,7 @@ tpmcp answers:
 
 ````markdown
 ruff format: examples/demo/messy.py
-formatted · revision: 14aa2ccd320f5d80
+formatted · revision: b3:14aa2ccd320f5d80
 ````
 
 This call chains from Step 2, not Step 1: it carries `f34960ad3fe50f4a`, the

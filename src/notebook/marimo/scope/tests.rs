@@ -1,26 +1,11 @@
 //! Unit tests for the scope engine, including a ground-truth cross-check
 //! against marimo's own compile_cell when the verification venv exists.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
 use super::{analyze, is_local};
-
-/// See tests/common/mod.rs; duplicated here because src unit tests cannot
-/// import from tests/.
-fn ground_truth_python() -> Option<String> {
-    let python = std::env::var("TPMCP_GROUND_TRUTH_PYTHON")
-        .unwrap_or_else(|_| "/tmp/opencode/nbenv/bin/python".to_string());
-    if std::path::Path::new(&python).exists() {
-        return Some(python);
-    }
-    if std::env::var("TPMCP_REQUIRE_GROUND_TRUTH").as_deref() == Ok("1") {
-        panic!("TPMCP_REQUIRE_GROUND_TRUTH=1 but {python} is missing");
-    }
-    eprintln!("note: skipping live ground-truth checks ({python} absent)");
-    None
-}
+use tpmcp_test_support::{Must, ground_truth_python};
 
 fn sets(code: &str) -> (Vec<String>, Vec<String>, Vec<String>, bool) {
-    let info = analyze(code).expect("parses");
+    let info = analyze(code).must_msg("parses");
     let sorted = |set: &std::collections::HashSet<String>| {
         let mut items: Vec<String> = set.iter().cloned().collect();
         items.sort();
@@ -286,25 +271,25 @@ print(json.dumps({
         let output = std::process::Command::new(&py)
             .args(["-c", SCRIPT, sample])
             .output()
-            .expect("spawn venv python");
+            .must_msg("spawn venv python");
         assert!(
             output.status.success(),
             "sample {sample:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let json: serde_json::Value = serde_json::from_slice(&output.stdout).expect("valid json");
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).must_msg("valid json");
         let (defs, refs, deleted, sql) = sets(sample);
         let expected = |key: &str| -> Vec<String> {
             json[key]
                 .as_array()
-                .unwrap()
+                .must()
                 .iter()
-                .map(|value| value.as_str().unwrap().to_string())
+                .map(|value| value.as_str().must().to_string())
                 .collect()
         };
         assert_eq!(defs, expected("defs"), "defs for {sample:?}");
         assert_eq!(refs, expected("refs"), "refs for {sample:?}");
         assert_eq!(deleted, expected("deleted"), "deleted for {sample:?}");
-        assert_eq!(sql, json["sql"].as_bool().unwrap(), "sql for {sample:?}");
+        assert_eq!(sql, json["sql"].as_bool().must(), "sql for {sample:?}");
     }
 }

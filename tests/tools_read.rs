@@ -2,10 +2,10 @@
 //! stdio protocol: the `notebook_read` views and `notebook_search`.
 //! Sibling of tests/tools.rs.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
-mod common;
+use tpmcp_test_support::{Must, Server, assert_revision_token, temp_dir};
 
-use common::{server::Server, temp_dir};
+const BIN: &str = env!("CARGO_BIN_EXE_tpmcp");
+
 use serde_json::json;
 
 /// `with_outputs` renders cell outputs only when requested: `full` returns
@@ -35,8 +35,8 @@ fn notebook_read_with_outputs() {
  "nbformat": 4,
  "nbformat_minor": 5
 }"##;
-    std::fs::write(&path, source).unwrap();
-    let mut server = Server::start(&[]);
+    std::fs::write(&path, source).must();
+    let mut server = Server::start(BIN, &[]);
 
     // full JSON: the raw outputs array is present on the code cell.
     let (err, text, sc) = server.call(
@@ -44,7 +44,7 @@ fn notebook_read_with_outputs() {
         json!({"path": path, "with_outputs": "full", "format": "json"}),
     );
     assert!(!err, "{text}");
-    let outputs = sc["cells"][0]["outputs"].as_array().unwrap();
+    let outputs = sc["cells"][0]["outputs"].as_array().must();
     assert_eq!(outputs.len(), 2, "{sc}");
     assert_eq!(outputs[0]["output_type"], "stream");
     assert_eq!(outputs[0]["name"], "stdout");
@@ -89,14 +89,14 @@ fn notebook_read_with_outputs() {
     assert!(!text.contains("hello from stdout"), "{text}");
 
     // Reads never mutate: the on-disk notebook is byte-identical.
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+    assert_eq!(std::fs::read_to_string(&path).must(), source);
 }
 
 /// marimo notebooks read through the same tool, and the outline labels
 /// their special blocks.
 #[test]
 fn marimo_outline_labels_blocks() {
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     let (err, text, _) = server.call(
         "notebook_read",
         json!({"path": "tests/data/marimo/graph_setup_root.py", "detail": "outline"}),
@@ -113,25 +113,25 @@ fn marimo_outline_labels_blocks() {
 #[test]
 fn notebook_read_falls_back_to_raw_text() {
     let dir = temp_dir("read-fallback");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     let path = dir.join("notes.md");
-    std::fs::write(&path, "# C1\nfirst line\nsecond line\n").unwrap();
+    std::fs::write(&path, "# C1\nfirst line\nsecond line\n").must();
 
     let (err, text, sc) = server.call("notebook_read", json!({"path": path, "format": "json"}));
     assert!(!err, "{text}");
     assert_eq!(sc["fallback"], true, "{sc}");
-    assert_eq!(sc["revision"].as_str().unwrap().len(), 16, "{sc}");
+    assert_revision_token(sc["revision"].as_str().must());
     assert!(
         sc["reason"]
             .as_str()
-            .unwrap()
+            .must()
             .contains("not a recognized notebook"),
         "{sc}"
     );
     assert_eq!(sc["total_lines"], 3, "{sc}");
     assert_eq!(sc["lines"][0]["text"], "# C1", "{sc}");
     assert_eq!(sc["lines"][0]["line"], 1, "{sc}");
-    let note = sc["note"].as_str().unwrap();
+    let note = sc["note"].as_str().must();
     assert!(note.contains("not notebook cells"), "{note}");
 
     // Markdown carries the same disclosure and numbered lines.
@@ -146,12 +146,12 @@ fn notebook_read_falls_back_to_raw_text() {
 #[test]
 fn notebook_read_fallback_query_pages_lines() {
     let dir = temp_dir("read-fallback-query");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     let path = dir.join("big.txt");
     let body: String = (1..=10)
         .map(|n| format!("line {n} needle {}\n", n % 2))
         .collect();
-    std::fs::write(&path, body).unwrap();
+    std::fs::write(&path, body).must();
 
     let (err, text, sc) = server.call(
         "notebook_search",
@@ -159,20 +159,16 @@ fn notebook_read_fallback_query_pages_lines() {
     );
     assert!(!err, "{text}");
     assert_eq!(sc["matched_lines"], 5, "five lines carry 'needle 1': {sc}");
-    assert_eq!(
-        sc["lines"].as_array().unwrap().len(),
-        2,
-        "limit pages: {sc}"
-    );
+    assert_eq!(sc["lines"].as_array().must().len(), 2, "limit pages: {sc}");
     assert_eq!(sc["truncated"], true, "{sc}");
 
     // A corrupt .ipynb falls back too, with the parse error as the reason.
     let broken = dir.join("broken.ipynb");
-    std::fs::write(&broken, "{not json").unwrap();
+    std::fs::write(&broken, "{not json").must();
     let (err, text, sc) = server.call("notebook_read", json!({"path": broken, "format": "json"}));
     assert!(!err, "{text}");
     assert_eq!(sc["fallback"], true, "{sc}");
-    assert!(sc["reason"].as_str().unwrap().len() > 10, "{sc}");
+    assert!(sc["reason"].as_str().must().len() > 10, "{sc}");
 }
 
 /// A notebook whose stored outputs include an execution error: only_failed
@@ -199,8 +195,8 @@ fn notebook_search_finds_failures_and_output_matches() {
  ],
  "metadata": {}, "nbformat": 4, "nbformat_minor": 5
 }"#;
-    std::fs::write(&path, fixture).unwrap();
-    let mut server = Server::start(&[]);
+    std::fs::write(&path, fixture).must();
+    let mut server = Server::start(BIN, &[]);
 
     // Which cells dropped, and why.
     let (err, text, sc) = server.call(
@@ -215,7 +211,7 @@ fn notebook_search_finds_failures_and_output_matches() {
     assert!(
         !sc["hits"][0]["error"]["traceback"]
             .as_array()
-            .unwrap()
+            .must()
             .is_empty()
     );
 
@@ -269,8 +265,8 @@ fn notebook_read_output_limit_truncates_with_a_note() {
  "metadata": {{}}, "nbformat": 4, "nbformat_minor": 5
 }}"#
     );
-    std::fs::write(&path, fixture).unwrap();
-    let mut server = Server::start(&[]);
+    std::fs::write(&path, fixture).must();
+    let mut server = Server::start(BIN, &[]);
 
     let (err, text, _) = server.call(
         "notebook_read",

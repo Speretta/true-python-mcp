@@ -28,7 +28,7 @@ tpmcp answers:
 
 ````markdown
 notebook: examples/demo/demo.ipynb
-revision: eefc2ea99b5fe065
+revision: b3:eefc2ea99b5fe065
 cells: 3 (2 code, 1 markdown) · nbformat 4.5
 
 ### [0] markdown · 3 lines · id 0e42b380
@@ -70,7 +70,7 @@ The LLM sends:
     "cell": 1,
     "old_string": "wrold",
     "new_string": "world",
-    "revision": "eefc2ea99b5fe065"
+    "revision": "b3:eefc2ea99b5fe065"
   }
 }
 ````
@@ -78,9 +78,9 @@ The LLM sends:
 tpmcp answers:
 
 ````markdown
-edited cell 1
+edited cell 1 (0-based)
 path: examples/demo/demo.ipynb
-revision: 9cbe7cce7d6827cd
+revision: b3:9cbe7cce7d6827cd
 
 ```diff
 -print("hello wrold")

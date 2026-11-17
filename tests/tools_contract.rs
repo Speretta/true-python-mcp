@@ -1,0 +1,207 @@
+//! The advertised tool contract: descriptions stay short, keep the canonical
+//! examples for addressing and cell type, and carry the markdown, revision and
+//! shell rules once.
+
+use tpmcp_test_support::{Must, Server};
+
+const BIN: &str = env!("CARGO_BIN_EXE_tpmcp");
+
+/// The exact rule from the product contract, shared by the server
+/// instructions and the two markdown-writing cell tools.
+const MARKDOWN_RULE: &str = "Markdown cells take raw Markdown text: choose the markdown cell \
+type and pass the text. Do not write `mo.md(...)`; tpmcp adds the wrapper. For a computed \
+value, use a code cell whose source is `mo.md(f\"...\")`.";
+
+const REVISION_RULE: &str =
+    "Use the revision returned by the last mutation; do not reuse an older one.";
+
+const SHELL_RULE: &str = "In tpmcp + shell, shell `mv` is allowed; structured notebook and JSON \
+edits should use tpmcp.";
+
+const WHOLE_RANGE_RULE: &str = "A range that covers the entire cell body is a whole-cell \
+replacement; a partial range is a literal patch.";
+
+#[test]
+fn descriptions_keep_the_canonical_examples_and_rules() {
+    let mut server = Server::start(BIN, &[]);
+    let descriptions = server.tool_descriptions();
+
+    // Addressing: one canonical index, one id, and the numeric-string
+    // fallback. Only the tools that take a CellRef advertise id/name
+    // addressing; cell_insert takes an integer insertion position.
+    let tools = server.tools();
+    let schema = serde_json::to_string(&tools).must();
+    assert!(schema.contains("\\\"2\\\""), "index fallback: {schema}");
+    assert!(
+        schema.contains("d07cd600"),
+        "canonical Jupyter id example: {schema}"
+    );
+    assert!(
+        schema.contains("0-based index"),
+        "index addressing: {schema}"
+    );
+    assert!(
+        schema.contains("no id or name matches"),
+        "numeric-string fallback: {schema}"
+    );
+    for name in [
+        "cell_delete",
+        "cell_duplicate",
+        "cell_edit",
+        "cell_move",
+        "cell_set_source",
+        "cell_update",
+    ] {
+        let description = &descriptions[name];
+        assert!(
+            description.contains("Jupyter id") && description.contains("marimo name"),
+            "{name} must advertise the id/name addressing it supports: {description}"
+        );
+        assert!(
+            description.contains("\"2\" falls back to an index"),
+            "{name} must advertise the numeric-string fallback: {description}"
+        );
+        assert!(
+            description.contains("0-based"),
+            "{name} must state the index base: {description}"
+        );
+    }
+    let insert = &descriptions["cell_insert"];
+    assert!(
+        !insert.contains("Jupyter id") && !insert.contains("marimo name"),
+        "cell_insert takes an integer position, not a CellRef: {insert}"
+    );
+    assert!(
+        insert.contains("0-based insertion position") && insert.contains("not accepted here"),
+        "cell_insert must state that ids/names are not accepted: {insert}"
+    );
+    let insert_schema = tools["tools"]
+        .as_array()
+        .must()
+        .iter()
+        .find(|tool| tool["name"] == "cell_insert")
+        .must();
+    assert!(
+        insert_schema["inputSchema"]["properties"]
+            .get("cell")
+            .is_none(),
+        "cell_insert has no cell reference property: {insert_schema}"
+    );
+    let index_schema =
+        serde_json::to_string(&insert_schema["inputSchema"]["properties"]["index"]).must();
+    assert!(
+        index_schema.contains("integer") && !index_schema.contains("string"),
+        "cell_insert index must be an integer: {index_schema}"
+    );
+
+    // Cell type: markdown is raw text, computed values are code cells with an
+    // f-string wrapper.
+    assert!(insert.contains(MARKDOWN_RULE), "{insert}");
+    assert!(
+        insert.contains("\"cell_type\": \"markdown\", \"source\": \"# Title\""),
+        "{insert}"
+    );
+    let set_source = &descriptions["cell_set_source"];
+    assert!(set_source.contains(MARKDOWN_RULE), "{set_source}");
+    assert!(set_source.contains(WHOLE_RANGE_RULE), "{set_source}");
+
+    // The revision rule lives in the instructions, not in every description.
+    let instructions = server.instructions();
+    assert!(instructions.contains(REVISION_RULE), "{instructions}");
+    assert!(instructions.contains(MARKDOWN_RULE), "{instructions}");
+    assert!(instructions.contains(SHELL_RULE), "{instructions}");
+    assert!(instructions.contains(WHOLE_RANGE_RULE), "{instructions}");
+
+    // Every mutating description names its return contract.
+    for name in [
+        "cell_delete",
+        "cell_duplicate",
+        "cell_edit",
+        "cell_insert",
+        "cell_move",
+        "cell_restore",
+        "cell_set_source",
+        "cell_update",
+        "notebook_create",
+        "ruff_check",
+        "ruff_format",
+        "ty_check",
+    ] {
+        let description = &descriptions[name];
+        assert!(
+            description.contains("revision"),
+            "{name} omits the revision contract: {description}"
+        );
+    }
+
+    // Canonical call examples for the tools whose addressing or cell type is
+    // ambiguous.
+    for (name, example) in [
+        ("cell_delete", "{\"cells\": [2]}"),
+        ("cell_duplicate", "{\"cell\": 2}"),
+        ("cell_edit", "{\"cell\": 2"),
+        ("cell_insert", "{\"index\": 2"),
+        ("cell_move", "{\"from\": 2, \"to\": 0}"),
+        ("cell_restore", "{\"cell\": <one deleted entry>"),
+        ("cell_set_source", "{\"cell\": 2"),
+        ("cell_update", "{\"cells\": [2]"),
+        ("py_docs", "{\"symbol\": \"json.dumps\"}"),
+        ("py_module_members", "{\"module\": \"json\"}"),
+        ("ty_check", "{\"path\": \"app.py\"}"),
+    ] {
+        let description = &descriptions[name];
+        assert!(
+            description.contains(example),
+            "{name} omits the canonical example {example}: {description}"
+        );
+    }
+}
+
+#[test]
+fn descriptions_stay_short() {
+    let mut server = Server::start(BIN, &[]);
+    let descriptions = server.tool_descriptions();
+    assert_eq!(descriptions.len(), 17);
+
+    let total: usize = descriptions.values().map(String::len).sum();
+    assert!(
+        total <= 11_000,
+        "description bytes grew to {total}; keep the tool list lean"
+    );
+    let tools = server.tools();
+    let serialized = serde_json::to_string(&tools).must();
+    assert!(
+        serialized.len() <= 33_000,
+        "tools/list grew to {} bytes; keep the schema lean",
+        serialized.len()
+    );
+    for (name, description) in &descriptions {
+        assert!(!description.is_empty(), "{name} has no description");
+        assert!(
+            description.len() <= 900,
+            "{name} description is {} bytes; split it into docs instead",
+            description.len()
+        );
+        // The prompt should not leak into the schema as internal narration.
+        assert!(
+            !description.contains("This tool is used to"),
+            "{name}: marketing prose: {description}"
+        );
+    }
+}
+
+#[test]
+fn file_move_description_keeps_the_transfer_contract() {
+    let mut server = Server::start(BIN, &["--file-tools"]);
+    let descriptions = server.tool_descriptions();
+    let description = &descriptions["file_move"];
+    assert!(description.contains("source"), "{description}");
+    assert!(description.contains("dest"), "{description}");
+    assert!(description.contains("revision"), "{description}");
+    assert!(
+        description.contains("{\"source\": \"a.py\", \"dest\": \"b.py\"}"),
+        "{description}"
+    );
+    let copy = &descriptions["file_copy"];
+    assert!(copy.contains("across volumes"), "cross-volume note: {copy}");
+}

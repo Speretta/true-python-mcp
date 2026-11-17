@@ -31,7 +31,7 @@ The LLM sends:
 tpmcp answers:
 ````markdown
 notebook: examples/demo/survey.ipynb
-revision: 2e7d52367fdbea33
+revision: b3:2e7d52367fdbea33
 cells: 6 (4 code, 1 markdown, 1 other) · nbformat 4.5
 
 ### [0] markdown · 3 lines · # Survey analysis
@@ -72,7 +72,7 @@ tpmcp answers:
 ````markdown
 created notebook with 6 cells from examples/demo/survey.ipynb
 path: examples/demo/survey.py
-revision: 6f79f664e35aa1f9
+revision: b3:4c2ef7c02c4209ce
 
 warnings:
 - cell 2: Jupyter magic `!pip` has no marimo equivalent; kept verbatim, marimo will report a syntax error
@@ -103,8 +103,8 @@ The LLM sends:
 tpmcp answers:
 ````markdown
 notebook: examples/demo/survey.py
-revision: 6f79f664e35aa1f9
-cells: 7 (6 code, 1 markdown) · marimo 0.25.1
+revision: b3:4c2ef7c02c4209ce
+cells: 7 (6 code, 1 markdown) · marimo 0.25.2
 
 ### [0] code · 1 lines
 ```python
@@ -175,7 +175,7 @@ The LLM sends:
     "cell": 3,
     "old_string": "!pip install seaborn",
     "new_string": "# seaborn ships with the environment",
-    "revision": "6f79f664e35aa1f9"
+    "revision": "b3:4c2ef7c02c4209ce"
   }
 }
 ````
@@ -197,18 +197,33 @@ The LLM sends:
   "name": "cell_delete",
   "arguments": {
     "path": "examples/demo/survey.py",
-    "cell": 3,
-    "revision": "6f79f664e35aa1f9"
+    "revision": "b3:4c2ef7c02c4209ce",
+    "cells": [
+      3
+    ]
   }
 }
 ````
 
 tpmcp answers:
 ````markdown
-deleted code cell 3
+deleted 1 cell(s) (0-based indexes)
 path: examples/demo/survey.py
-revision: 3a3af29b00334c9d
+revision: b3:be4d9dfdc2f82ea1
+
+### [3] code (broken) · 4 lines
+```python
+   1 | @app.cell
+   2 | def _():
+   3 |     !pip install seaborn
+   4 |     return
+```
 ````
+
+The markdown answer renders the deleted cell; the JSON answer in step 9 shows
+the whole payload (source and the marimo kind). `cell_restore` rebuilds app
+cells only, so a broken block cannot be put back; the repair goes forward
+instead.
 
 ## Step 6: Insert the replacement (`cell_insert`)
 
@@ -218,19 +233,19 @@ The LLM sends:
   "name": "cell_insert",
   "arguments": {
     "path": "examples/demo/survey.py",
+    "revision": "b3:be4d9dfdc2f82ea1",
     "index": 3,
     "cell_type": "code",
-    "source": "# seaborn ships with the environment; marimo has no shell escape",
-    "revision": "3a3af29b00334c9d"
+    "source": "# seaborn ships with the environment; marimo has no shell escape"
   }
 }
 ````
 
 tpmcp answers:
 ````markdown
-inserted code cell at index 3
+inserted 1 cell(s) at index 3 (0-based)
 path: examples/demo/survey.py
-revision: 050c1a4e8841567a
+revision: b3:305b0f50dc21869a
 ````
 
 ## Step 7: Locate the remaining broken cell (`notebook_read`)
@@ -249,23 +264,25 @@ The LLM sends:
 
 tpmcp answers (structuredContent):
 ````json
-{"cell_count":7,"cells":[{"cell_type":"code","first_line":"import marimo as mo","index":0,"kind":null,"line_count":1},{"cell_type":"markdown","first_line":"# Survey analysis","index":1,"kind":null,"line_count":3},{"cell_type":"code","first_line":"import pandas as pd","index":2,"kind":null,"line_count":5},{"cell_type":"code","first_line":"# seaborn ships with the environment; marimo has no shell escape","index":3,"kind":null,"line_count":1},{"cell_type":"code","first_line":"import seaborn as sns","index":4,"kind":null,"line_count":3},{"cell_type":"code","first_line":"@app.cell","index":5,"kind":"broken","line_count":6},{"cell_type":"code","first_line":"total = len(responses)","index":6,"kind":null,"line_count":2}],"format":"marimo 0.25.1","path":"examples/demo/survey.py","range":[0,7],"revision":"050c1a4e8841567a"}
+{"cell_count":7,"cells":[{"cell_type":"code","first_line":"import marimo as mo","index":0,"kind":null,"line_count":1},{"cell_type":"markdown","first_line":"# Survey analysis","index":1,"kind":null,"line_count":3},{"cell_type":"code","first_line":"import pandas as pd","index":2,"kind":null,"line_count":5},{"cell_type":"code","first_line":"# seaborn ships with the environment; marimo has no shell escape","index":3,"kind":null,"line_count":1},{"cell_type":"code","first_line":"import seaborn as sns","index":4,"kind":null,"line_count":3},{"cell_type":"code","first_line":"@app.cell","index":5,"kind":"broken","line_count":6},{"cell_type":"code","first_line":"total = len(responses)","index":6,"kind":null,"line_count":2}],"format":"marimo 0.25.2","path":"examples/demo/survey.py","range":[0,7],"revision":"b3:305b0f50dc21869a"}
 ````
 
 The delete shifted the indexes, so the AI re-reads before acting. The
 outline's `kind` field shows the SQL note is now the broken cell 5.
 
-## Step 8: Try to retype it (`cell_set_type`)
+## Step 8: Try to retype it (`cell_update`)
 
 The SQL note belongs in a markdown cell, so the LLM tries the direct route:
 ````json
 {
-  "name": "cell_set_type",
+  "name": "cell_update",
   "arguments": {
     "path": "examples/demo/survey.py",
-    "cell": 5,
-    "cell_type": "markdown",
-    "revision": "050c1a4e8841567a"
+    "revision": "b3:305b0f50dc21869a",
+    "cells": [
+      5
+    ],
+    "cell_type": "markdown"
   }
 }
 ````
@@ -286,8 +303,10 @@ The LLM sends (JSON format this time; every tool speaks both):
   "name": "cell_delete",
   "arguments": {
     "path": "examples/demo/survey.py",
-    "cell": 5,
-    "revision": "050c1a4e8841567a",
+    "revision": "b3:305b0f50dc21869a",
+    "cells": [
+      5
+    ],
     "format": "json"
   }
 }
@@ -295,8 +314,12 @@ The LLM sends (JSON format this time; every tool speaks both):
 
 tpmcp answers:
 ````json
-{"cell":5,"deleted_type":"code","ok":true,"path":"examples/demo/survey.py","revision":"1d979caffd20a8e9","summary":"deleted code cell 5"}
+{"deleted":[{"cell_type":"code","extra":{"marimo":{"kind":"broken"}},"index":5,"source":"@app.cell\ndef _():\n    SELECT segment, AVG(rating)\n    FROM responses\n    GROUP BY segment\n    return"}],"ok":true,"path":"examples/demo/survey.py","revision":"b3:cf1d2a3ae829a66a","summary":"deleted 1 cell(s) (0-based indexes)"}
 ````
+
+The payload names the marimo kind (`broken`) and the whole block source. A
+broken block is read-only, and `cell_restore` rebuilds app cells only, so the
+repair re-inserts the note as markdown rather than restoring the block.
 
 The LLM sends:
 ````json
@@ -304,10 +327,10 @@ The LLM sends:
   "name": "cell_insert",
   "arguments": {
     "path": "examples/demo/survey.py",
+    "revision": "b3:cf1d2a3ae829a66a",
     "index": 5,
     "cell_type": "markdown",
     "source": "SELECT segment, AVG(rating)\nFROM responses\nGROUP BY segment",
-    "revision": "1d979caffd20a8e9",
     "format": "json"
   }
 }
@@ -315,7 +338,7 @@ The LLM sends:
 
 tpmcp answers:
 ````json
-{"cell_type":"markdown","index":5,"ok":true,"path":"examples/demo/survey.py","revision":"57cc699fb3b931c6","summary":"inserted markdown cell at index 5"}
+{"first_index":5,"inserted":[{"cell_type":"markdown","index":5}],"ok":true,"path":"examples/demo/survey.py","revision":"b3:e5e6b7dc6ca31eba","summary":"inserted 1 cell(s) at index 5 (0-based)"}
 ````
 
 ## Step 10: Verify the repaired file (`notebook_check`)
@@ -333,7 +356,7 @@ The LLM sends:
 tpmcp answers:
 ````markdown
 notebook_check: examples/demo/survey.py
-format: marimo 0.25.1 · revision: 57cc699fb3b931c6
+format: marimo 0.25.2 · revision: b3:e5e6b7dc6ca31eba
 no findings: the notebook passes this check
 ````
 
@@ -357,7 +380,7 @@ tpmcp answers:
 ````markdown
 created notebook with 6 cells from examples/demo/survey.ipynb
 path: examples/demo/survey.md
-revision: 522c3be57632c9c9
+revision: b3:522c3be57632c9c9
 
 warnings:
 - cell 3: binary outputs not exported (image/png)
@@ -383,7 +406,7 @@ take it as a parameter):
 ````python
 import marimo
 
-__generated_with = "0.25.1"
+__generated_with = "0.25.2"
 app = marimo.App()
 
 

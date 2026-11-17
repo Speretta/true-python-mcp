@@ -8,7 +8,8 @@
 //! - `noncanonical.ipynb` — 2-space indent, unsorted keys, no trailing
 //!   newline, ascii-escaped unicode
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
+use tpmcp_test_support::{Must, MustErr, fail};
+
 use tpmcp::notebook::{JupyterNotebook, Notebook, SourceText};
 
 const CANONICAL_CORPUS: &[&str] = &[
@@ -20,16 +21,17 @@ const CANONICAL_CORPUS: &[&str] = &[
 ];
 
 fn parse_file(path: &str) -> JupyterNotebook {
-    let content =
-        std::fs::read_to_string(path).unwrap_or_else(|error| panic!("cannot read {path}: {error}"));
-    JupyterNotebook::parse(&content).unwrap_or_else(|error| panic!("cannot parse {path}: {error}"))
+    let content = std::fs::read_to_string(path)
+        .unwrap_or_else(|error| fail(format!("cannot read {path}: {error}")));
+    JupyterNotebook::parse(&content)
+        .unwrap_or_else(|error| fail(format!("cannot parse {path}: {error}")))
 }
 
 /// The core invariant: canonical files round-trip byte-for-byte.
 #[test]
 fn write_read_canonical_files_is_byte_exact() {
     for path in CANONICAL_CORPUS {
-        let original = std::fs::read_to_string(path).unwrap();
+        let original = std::fs::read_to_string(path).must();
         let serialized = parse_file(path).to_string_canonical();
         assert_eq!(
             serialized, original,
@@ -41,8 +43,8 @@ fn write_read_canonical_files_is_byte_exact() {
 /// Non-canonical input is normalized once, then stable forever.
 #[test]
 fn noncanonical_input_normalizes_then_is_stable() {
-    let original = std::fs::read_to_string("tests/data/noncanonical.ipynb").unwrap();
-    let notebook = JupyterNotebook::parse(&original).unwrap();
+    let original = std::fs::read_to_string("tests/data/noncanonical.ipynb").must();
+    let notebook = JupyterNotebook::parse(&original).must();
 
     let normalized = notebook.to_string_canonical();
     assert_ne!(normalized, original);
@@ -51,7 +53,7 @@ fn noncanonical_input_normalizes_then_is_stable() {
     assert!(normalized.contains("ünicode"), "raw UTF-8, no \\u escapes");
 
     let again = JupyterNotebook::parse(&normalized)
-        .unwrap()
+        .must()
         .to_string_canonical();
     assert_eq!(again, normalized, "normalization must be idempotent");
 }
@@ -61,7 +63,7 @@ fn noncanonical_input_normalizes_then_is_stable() {
 #[test]
 fn editing_one_cell_preserves_the_others() {
     let path = "tests/data/edge_source_forms.ipynb";
-    let original = std::fs::read_to_string(path).unwrap();
+    let original = std::fs::read_to_string(path).must();
     let mut notebook = parse_file(path);
 
     // Cell 0 has string-form source; editing converts it to canonical lines.
@@ -92,7 +94,7 @@ fn source_edit_preserves_outputs_and_metadata() {
 fn clear_outputs_resets_execution_state() {
     let mut notebook = parse_file("tests/data/nbformat_rich.ipynb");
     assert!(notebook.cells[1].is_code());
-    notebook.clear_outputs(Some(1)).unwrap();
+    notebook.clear_outputs(Some(1)).must();
     let serialized = notebook.to_string_canonical();
     assert!(serialized.contains("\"execution_count\": null"));
     assert!(serialized.contains("\"outputs\": []"));
@@ -104,7 +106,7 @@ fn clear_outputs_resets_execution_state() {
 /// A fresh notebook matches what `nbformat.v4.new_notebook()` writes.
 #[test]
 fn new_notebook_matches_nbformat_empty() {
-    let expected = std::fs::read_to_string("tests/data/nbformat_empty.ipynb").unwrap();
+    let expected = std::fs::read_to_string("tests/data/nbformat_empty.ipynb").must();
     assert_eq!(JupyterNotebook::new().to_string_canonical(), expected);
 }
 
@@ -115,7 +117,7 @@ fn new_cell_shape_follows_nbformat() {
     let code = JupyterNotebook::new_cell("code", "x = 1\n", true);
     assert_eq!(code.extra["execution_count"], serde_json::Value::Null);
     assert_eq!(code.extra["outputs"], serde_json::json!([]));
-    assert_eq!(code.extra["id"].as_str().unwrap().len(), 8);
+    assert_eq!(code.extra["id"].as_str().must().len(), 8);
     assert_eq!(
         code.source,
         SourceText::from_lines(vec!["x = 1\n".to_string()])
@@ -169,7 +171,7 @@ fn parse_rejects_malformed_notebooks() {
             "cell 0: \"source\" array must contain only strings",
         ),
     ] {
-        let error = JupyterNotebook::parse(content).unwrap_err();
+        let error = JupyterNotebook::parse(content).must_err();
         assert!(
             error.contains(expected),
             "expected {expected:?} in {error:?} for input {content}"

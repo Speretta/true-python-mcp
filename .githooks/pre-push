@@ -51,9 +51,12 @@ if ! command -v cargo-audit >/dev/null 2>&1; then
     echo "pre-push: cargo-audit is not installed; install it with: cargo install cargo-audit" >&2
     fail=1
 else
-    echo "pre-push: scanning for known vulnerabilities..."
-    if ! cargo audit; then
-        echo "Vulnerability advisories found (see above). Review them in .cargo/audit.toml, or bypass with: git push --no-verify" >&2
+    echo "pre-push: scanning for known advisories..."
+    # --deny warnings fails on unmaintained, unsound and yanked advisories
+    # too, not only vulnerabilities. The allowlist and its evidence live in
+    # .cargo/audit.toml; a new advisory must be fixed, not appended silently.
+    if ! cargo audit --deny warnings; then
+        echo "Advisories found (see above). Fix them, or record the evidence in .cargo/audit.toml; bypass deliberately with: git push --no-verify" >&2
         fail=1
     fi
 fi

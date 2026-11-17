@@ -2,13 +2,13 @@
 //! marimo, backtick fencing, byte parity with marimo's own serializer, and
 //! broken-cell repair. Sibling of tests/convert.rs.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
-mod common;
-
-use common::server::Server;
-use common::{
-    CLEAN_WITH_MARKDOWN, CONVERT_CHECK, ground_truth_python, run_python, temp_dir, warnings_of,
+use tpmcp_test_support::{
+    CLEAN_WITH_MARKDOWN, CONVERT_CHECK, Must, Server, fail, ground_truth_python, run_python,
+    temp_dir, warnings_of,
 };
+
+const BIN: &str = env!("CARGO_BIN_EXE_tpmcp");
+
 use serde_json::json;
 
 /// Ground truth stronger than parse+compile: run the file the way
@@ -30,8 +30,8 @@ print("ran:", path)
 fn converted_markdown_notebook_runs_under_real_marimo() {
     let dir = temp_dir("convert-run");
     let source = dir.join("clean.ipynb");
-    std::fs::write(&source, CLEAN_WITH_MARKDOWN).unwrap();
-    let mut server = Server::start(&[]);
+    std::fs::write(&source, CLEAN_WITH_MARKDOWN).must();
+    let mut server = Server::start(BIN, &[]);
     let target = dir.join("clean.py");
     let (err, text, created) = server.call(
         "notebook_create",
@@ -47,9 +47,9 @@ fn converted_markdown_notebook_runs_under_real_marimo() {
     let Some(python) = ground_truth_python() else {
         return;
     };
-    let report = run_python(&python, CONVERT_CHECK, &[target.to_str().unwrap()]);
+    let report = run_python(&python, CONVERT_CHECK, &[target.to_str().must()]);
     assert!(report.contains("failed:0"), "{report}");
-    let report = run_python(&python, RUN_CHECK, &[target.to_str().unwrap()]);
+    let report = run_python(&python, RUN_CHECK, &[target.to_str().must()]);
     assert!(report.contains("ran:"), "{report}");
 }
 
@@ -58,7 +58,7 @@ fn converted_markdown_notebook_runs_under_real_marimo() {
 #[test]
 fn created_markdown_notebook_runs_under_real_marimo() {
     let dir = temp_dir("create-run");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     let with_markdown = dir.join("with_markdown.py");
     let (err, text, created) = server.call(
         "notebook_create",
@@ -87,13 +87,13 @@ fn created_markdown_notebook_runs_under_real_marimo() {
         warnings_of(&created).is_empty(),
         "no scaffold without markdown: {created}"
     );
-    let raw = std::fs::read_to_string(&code_only).unwrap();
+    let raw = std::fs::read_to_string(&code_only).must();
     assert!(!raw.contains("import marimo as mo"), "{raw}");
 
     let Some(python) = ground_truth_python() else {
         return;
     };
-    let report = run_python(&python, RUN_CHECK, &[with_markdown.to_str().unwrap()]);
+    let report = run_python(&python, RUN_CHECK, &[with_markdown.to_str().must()]);
     assert!(report.contains("ran:"), "{report}");
 }
 
@@ -113,15 +113,15 @@ const FENCE_NB: &str = r#"{
 fn markdown_export_outfences_backticks() {
     let dir = temp_dir("convert-fence");
     let source = dir.join("fence.ipynb");
-    std::fs::write(&source, FENCE_NB).unwrap();
-    let mut server = Server::start(&[]);
+    std::fs::write(&source, FENCE_NB).must();
+    let mut server = Server::start(BIN, &[]);
     let target = dir.join("fence.md");
     let (err, text, _) = server.call(
         "notebook_create",
         json!({"path": target, "from_path": source}),
     );
     assert!(!err, "{text}");
-    let exported = std::fs::read_to_string(&target).unwrap();
+    let exported = std::fs::read_to_string(&target).must();
     assert!(exported.contains("````python"), "{exported}");
     assert!(exported.contains("```python\ny = 2\n```"), "{exported}");
 }
@@ -170,8 +170,8 @@ fn normalize_for_oracle(text: &str) -> String {
 fn converted_files_match_marimos_own_serializer() {
     let dir = temp_dir("convert-canonical");
     let source = dir.join("clean.ipynb");
-    std::fs::write(&source, CLEAN_WITH_MARKDOWN).unwrap();
-    let mut server = Server::start(&[]);
+    std::fs::write(&source, CLEAN_WITH_MARKDOWN).must();
+    let mut server = Server::start(BIN, &[]);
     let target = dir.join("mine.py");
     let (err, text, _) = server.call(
         "notebook_create",
@@ -184,7 +184,7 @@ fn converted_files_match_marimos_own_serializer() {
     let (err, text, _) = server.call("notebook_create", json!({"path": empty}));
     assert!(!err, "{text}");
     assert_eq!(
-        std::fs::read_to_string(&empty).unwrap(),
+        std::fs::read_to_string(&empty).must(),
         format!(
             "import marimo\n\n__generated_with = \"{}\"\napp = marimo.App()\n\n\n\
              if __name__ == \"__main__\":\n    app.run()\n",
@@ -195,8 +195,8 @@ fn converted_files_match_marimos_own_serializer() {
     let Some(python) = ground_truth_python() else {
         return;
     };
-    let official = run_python(&python, MARIMO_CONVERT, &[source.to_str().unwrap()]);
-    let mine = std::fs::read_to_string(&target).unwrap();
+    let official = run_python(&python, MARIMO_CONVERT, &[source.to_str().must()]);
+    let mine = std::fs::read_to_string(&target).must();
     // `run_python` already normalizes CRLF to LF (host line endings are not
     // part of the layout claim). The `__generated_with` value is inert
     // metadata (marimo never validates it), so tpmcp's constant legitimately
@@ -224,15 +224,15 @@ const MAGIC_NB: &str = r##"{
 fn repairing_broken_cells_keeps_the_file_intact() {
     let dir = temp_dir("convert-repair");
     let source = dir.join("magic.ipynb");
-    std::fs::write(&source, MAGIC_NB).unwrap();
-    let mut server = Server::start(&[]);
+    std::fs::write(&source, MAGIC_NB).must();
+    let mut server = Server::start(BIN, &[]);
     let target = dir.join("magic.py");
     let (err, text, created) = server.call(
         "notebook_create",
         json!({"path": target, "from_path": source, "format": "json"}),
     );
     assert!(!err, "{text}");
-    let revision = created["revision"].as_str().unwrap();
+    let revision = created["revision"].as_str().must();
 
     // The magic cell reads back broken (outline JSON carries the kind).
     let (err, text, outline) = server.call(
@@ -240,11 +240,11 @@ fn repairing_broken_cells_keeps_the_file_intact() {
         json!({"path": target, "detail": "outline", "format": "json"}),
     );
     assert!(!err, "{text}");
-    let cells = outline["cells"].as_array().unwrap();
+    let cells = outline["cells"].as_array().must();
     let broken_index = cells
         .iter()
         .position(|cell| cell["kind"] == "broken")
-        .unwrap_or_else(|| panic!("the magic cell degrades to broken: {outline}"));
+        .unwrap_or_else(|| fail(format!("the magic cell degrades to broken: {outline}")));
 
     // Editing a broken cell in place is refused; delete+insert is the repair.
     let (err, text, _) = server.call(
@@ -269,7 +269,7 @@ fn repairing_broken_cells_keeps_the_file_intact() {
 
     // The repaired file is whole: no fused blocks, no broken cells left,
     // zero check errors, and real marimo compiles every cell.
-    let raw = std::fs::read_to_string(&target).unwrap();
+    let raw = std::fs::read_to_string(&target).must();
     assert!(
         !raw.contains(")@app.cell"),
         "cell blocks must not fuse: {raw}"
@@ -286,7 +286,7 @@ fn repairing_broken_cells_keeps_the_file_intact() {
     assert!(
         outline["cells"]
             .as_array()
-            .unwrap()
+            .must()
             .iter()
             .all(|cell| cell["kind"] != "broken"),
         "{outline}"
@@ -296,7 +296,7 @@ fn repairing_broken_cells_keeps_the_file_intact() {
     assert!(!err, "{text}");
     assert_eq!(checked["error_count"], 0, "{checked}");
     if let Some(python) = ground_truth_python() {
-        let report = run_python(&python, CONVERT_CHECK, &[target.to_str().unwrap()]);
+        let report = run_python(&python, CONVERT_CHECK, &[target.to_str().must()]);
         assert!(report.contains("failed:0"), "{report}");
         assert!(report.contains("unparsable:0"), "{report}");
     }

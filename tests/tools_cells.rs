@@ -1,10 +1,10 @@
 //! End-to-end tests that drive the real `tpmcp` binary over the MCP stdio
 //! protocol: cell metadata replacement. Sibling of tests/tools.rs.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
-mod common;
+use tpmcp_test_support::{Must, Server, revision_of, temp_dir};
 
-use common::{revision_of, server::Server, temp_dir};
+const BIN: &str = env!("CARGO_BIN_EXE_tpmcp");
+
 use serde_json::{Value, json};
 use tpmcp::notebook::JupyterNotebook;
 
@@ -15,7 +15,7 @@ use tpmcp::notebook::JupyterNotebook;
 fn cell_set_metadata_over_the_wire() {
     let dir = temp_dir("setmeta");
     let path = dir.join("nb.ipynb");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     let (err, text, _) = server.call(
         "notebook_create",
         json!({"path": path, "cells": [{"cell_type": "code", "source": "x = 1\n"}]}),
@@ -34,7 +34,7 @@ fn cell_set_metadata_over_the_wire() {
     assert_eq!(sc["ok"], true);
     assert_eq!(sc["updated"][0]["index"], 0);
     assert_eq!(sc["updated"][0]["previous_metadata"], json!({}));
-    revision = sc["revision"].as_str().unwrap().to_string();
+    revision = sc["revision"].as_str().must().to_string();
 
     // The markdown shape echoes the previous (now non-empty) metadata as a
     // JSON block, and clears it back to {} — a restore fed by the echo.
@@ -50,14 +50,14 @@ fn cell_set_metadata_over_the_wire() {
 
     // On disk: the metadata is replaced, every other field is untouched,
     // and the file stays byte-exact canonical.
-    let raw = std::fs::read_to_string(&path).unwrap();
-    let parsed: Value = serde_json::from_str(&raw).unwrap();
+    let raw = std::fs::read_to_string(&path).must();
+    let parsed: Value = serde_json::from_str(&raw).must();
     assert_eq!(parsed["cells"][0]["metadata"], json!({}));
     assert_eq!(parsed["cells"][0]["source"], json!(["x = 1\n"]));
     assert_eq!(parsed["cells"][0]["outputs"], json!([]));
     assert_eq!(parsed["cells"][0]["execution_count"], Value::Null);
     assert!(parsed["cells"][0]["id"].as_str().is_some(), "{raw}");
-    let notebook = JupyterNotebook::parse(&raw).unwrap();
+    let notebook = JupyterNotebook::parse(&raw).must();
     assert_eq!(
         notebook.to_string_canonical(),
         raw,
@@ -111,7 +111,7 @@ fn cell_set_metadata_over_the_wire() {
 fn cell_set_type_raw_to_code_and_back() {
     let dir = temp_dir("settype");
     let path = dir.join("nb.ipynb");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     let (err, text, _) = server.call(
         "notebook_create",
         json!({"path": path, "cells": [{"cell_type": "raw", "source": "x = 1\n"}]}),
@@ -129,9 +129,9 @@ fn cell_set_type_raw_to_code_and_back() {
     assert!(!err, "{text}");
     assert_eq!(sc["updated"][0]["index"], 0);
     assert_eq!(sc["updated"][0]["cell_type"], "code");
-    let revision = sc["revision"].as_str().unwrap().to_string();
-    let raw = std::fs::read_to_string(&path).unwrap();
-    let parsed: Value = serde_json::from_str(&raw).unwrap();
+    let revision = sc["revision"].as_str().must().to_string();
+    let raw = std::fs::read_to_string(&path).must();
+    let parsed: Value = serde_json::from_str(&raw).must();
     assert_eq!(parsed["cells"][0]["cell_type"], "code");
     assert_eq!(parsed["cells"][0]["source"], json!(["x = 1\n"]));
     assert_eq!(parsed["cells"][0]["outputs"], json!([]));
@@ -143,8 +143,8 @@ fn cell_set_type_raw_to_code_and_back() {
         json!({"path": path, "cells": [0], "cell_type": "raw", "revision": revision}),
     );
     assert!(!err, "{text}");
-    let raw = std::fs::read_to_string(&path).unwrap();
-    let parsed: Value = serde_json::from_str(&raw).unwrap();
+    let raw = std::fs::read_to_string(&path).must();
+    let parsed: Value = serde_json::from_str(&raw).must();
     assert_eq!(parsed["cells"][0]["cell_type"], "raw");
     assert_eq!(parsed["cells"][0]["source"], json!(["x = 1\n"]));
     assert!(parsed["cells"][0].get("outputs").is_none(), "{raw}");
@@ -179,7 +179,7 @@ fn execution_count_policy_over_the_wire() {
     }
 
     let dir = temp_dir("execcount");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     for (name, count, valid) in [
         ("null", "null", true),
         ("integer", "3", true),
@@ -190,15 +190,15 @@ fn execution_count_policy_over_the_wire() {
         ("string", "\"3\"", false),
     ] {
         let path = dir.join(format!("{name}.ipynb"));
-        std::fs::write(&path, notebook_with_count(count)).unwrap();
+        std::fs::write(&path, notebook_with_count(count)).must();
         let (err, text, sc) =
             server.call("notebook_check", json!({"path": path, "format": "json"}));
         assert!(!err, "{text}");
         let codes: Vec<&str> = sc["findings"]
             .as_array()
-            .unwrap()
+            .must()
             .iter()
-            .map(|finding| finding["code"].as_str().unwrap())
+            .map(|finding| finding["code"].as_str().must())
             .collect();
         if valid {
             assert!(codes.is_empty(), "{name}: {codes:?}");
@@ -210,7 +210,7 @@ fn execution_count_policy_over_the_wire() {
     // The EC-4 scenario: a beyond-u64 count survives an edit re-spelled as
     // a float, and the check reports the file as what it now is.
     let path = dir.join("edited.ipynb");
-    std::fs::write(&path, notebook_with_count("18446744073709551616")).unwrap();
+    std::fs::write(&path, notebook_with_count("18446744073709551616")).must();
     let (err, text, _) = server.call("notebook_read", json!({"path": path}));
     assert!(!err, "{text}");
     let revision = revision_of(&text);
@@ -220,7 +220,7 @@ fn execution_count_policy_over_the_wire() {
                "new_string": "x = 2", "revision": revision}),
     );
     assert!(!err, "{text}");
-    let raw = std::fs::read_to_string(&path).unwrap();
+    let raw = std::fs::read_to_string(&path).must();
     assert!(
         !raw.contains("18446744073709551616"),
         "the integer literal is gone after the write: {raw}"
@@ -229,9 +229,9 @@ fn execution_count_policy_over_the_wire() {
     assert!(!err);
     let codes: Vec<&str> = sc["findings"]
         .as_array()
-        .unwrap()
+        .must()
         .iter()
-        .map(|finding| finding["code"].as_str().unwrap())
+        .map(|finding| finding["code"].as_str().must())
         .collect();
     assert!(codes.contains(&"execution-count"), "{codes:?}");
 }
@@ -243,7 +243,7 @@ fn execution_count_policy_over_the_wire() {
 #[test]
 fn markdown_mutations_scaffold_mo_in_marimo() {
     let dir = temp_dir("mo-scaffold");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
 
     let path = dir.join("app.py");
     let (err, text, sc) = server.call(
@@ -251,7 +251,7 @@ fn markdown_mutations_scaffold_mo_in_marimo() {
         json!({"path": path, "cells": [{"cell_type": "code", "source": "x = 1\n"}], "format": "json"}),
     );
     assert!(!err, "{text}");
-    let revision = sc["revision"].as_str().unwrap().to_string();
+    let revision = sc["revision"].as_str().must().to_string();
 
     let (err, text, sc) = server.call(
         "cell_insert",
@@ -262,15 +262,15 @@ fn markdown_mutations_scaffold_mo_in_marimo() {
     assert!(
         sc["warning"]
             .as_str()
-            .unwrap()
+            .must()
             .contains("import marimo as mo"),
         "{sc}"
     );
-    let content = std::fs::read_to_string(&path).unwrap();
+    let content = std::fs::read_to_string(&path).must();
     assert!(content.contains("import marimo as mo"), "{content}");
 
     // A second markdown insert must NOT scaffold again.
-    let revision = sc["revision"].as_str().unwrap().to_string();
+    let revision = sc["revision"].as_str().must().to_string();
     let (err, text, sc) = server.call(
         "cell_insert",
         json!({"path": path, "revision": revision, "cell_type": "markdown",
@@ -286,7 +286,7 @@ fn markdown_mutations_scaffold_mo_in_marimo() {
         json!({"path": path2, "cells": [{"cell_type": "code", "source": "y = 2\n"}], "format": "json"}),
     );
     assert!(!err, "{text}");
-    let revision = sc["revision"].as_str().unwrap().to_string();
+    let revision = sc["revision"].as_str().must().to_string();
     let (err, text, sc) = server.call(
         "cell_update",
         json!({"path": path2, "revision": revision, "cells": [0],
@@ -296,240 +296,134 @@ fn markdown_mutations_scaffold_mo_in_marimo() {
     assert!(
         sc["warning"]
             .as_str()
-            .unwrap()
+            .must()
             .contains("import marimo as mo"),
         "{sc}"
     );
 }
 
-/// cell_move error paths and cell_clear_outputs shapes over the wire: an
-/// out-of-range `from`/`to` is a caller error (no write), and clearing a
-/// single cell reports its index in `cleared_cells`, as does clearing all of
-/// a notebook whose cells already have no outputs.
+/// An empty `old_string` with `replace_all` is refused before the write: it
+/// used to insert the replacement at every character boundary of the cell.
 #[test]
-fn cell_move_errors_and_clear_outputs_shape() {
-    let dir = temp_dir("cellmove");
+fn cell_edit_rejects_an_empty_old_string() {
+    let dir = temp_dir("cell-empty-old");
     let path = dir.join("nb.ipynb");
-    let mut server = Server::start(&[]);
+    let mut server = Server::start(BIN, &[]);
     let (err, text, _) = server.call(
         "notebook_create",
-        json!({"path": path, "cells": [
-            {"cell_type": "code", "source": "a = 1\n"},
-            {"cell_type": "code", "source": "b = 2\n"},
-            {"cell_type": "code", "source": "c = 3\n"}
-        ]}),
+        json!({"path": path, "cells": [{"cell_type": "code", "source": "ab"}]}),
     );
     assert!(!err, "{text}");
     let revision = revision_of(&text);
+    let before = std::fs::read(&path).must();
 
-    // An out-of-range `from` is a caller error, not a write.
-    let (err, text, _) = server.call(
-        "cell_move",
-        json!({"path": path, "from": 3, "to": 0, "revision": revision}),
-    );
-    assert!(err, "out-of-range from must be rejected");
-    assert!(text.contains("cell index 3 out of bounds"), "{text}");
-
-    // `to == len` (the destination is interpreted after removal) is out of
-    // bounds too.
-    let (err, text, _) = server.call(
-        "cell_move",
-        json!({"path": path, "from": 0, "to": 3, "revision": revision}),
-    );
-    assert!(err, "out-of-range to must be rejected");
-    assert!(text.contains("destination index 3 out of bounds"), "{text}");
-
-    // cell_clear_outputs single-cell path reports the cleared index in JSON.
     let (err, text, sc) = server.call(
-        "cell_update",
-        json!({"clear_outputs": true,"path": path, "cells": [1], "revision": revision, "format": "json"}),
-    );
-    assert!(!err, "{text}");
-    assert_eq!(sc["updated"][0]["index"], 1);
-    assert_eq!(sc["updated"][0]["outputs_cleared"], true);
-    let revision = sc["revision"].as_str().unwrap().to_string();
-
-    // Clearing a notebook whose cells already have no outputs is a no-op that
-    // still reports every code cell's index.
-    let (err, text, sc) = server.call(
-        "cell_update",
-        json!({"clear_outputs": true,"path": path, "revision": revision, "format": "json"}),
-    );
-    assert!(!err, "{text}");
-    let indices: Vec<Value> = sc["updated"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|entry| entry["index"].clone())
-        .collect();
-    assert_eq!(Value::Array(indices), json!([0, 1, 2]));
-}
-
-/// Cells are addressed by index (negative counts from the end), Jupyter id
-/// or marimo name — a stable reference survives reordering, and a file
-/// whose cells carry neither says so instead of guessing.
-#[test]
-fn cells_are_addressed_by_id_name_and_signed_index() {
-    let dir = temp_dir("cell-refs");
-    let path = dir.join("nb.ipynb");
-    let mut server = Server::start(&[]);
-    let (err, text, _) = server.call(
-        "notebook_create",
-        json!({"path": path, "cells": [
-            {"cell_type": "code", "source": "a = 1\n"},
-            {"cell_type": "code", "source": "b = 2\n"},
-            {"cell_type": "code", "source": "c = 3\n"},
-        ]}),
-    );
-    assert!(!err, "{text}");
-    let (err, text, read) = server.call("notebook_read", json!({"path": path, "format": "json"}));
-    assert!(!err, "{text}");
-    let id = read["cells"][2]["id"].as_str().unwrap().to_string();
-    let mut revision = read["revision"].as_str().unwrap().to_string();
-
-    // By id: convert the last cell to markdown.
-    let (err, text, sc) = server.call(
-        "cell_update",
-        json!({"path": path, "cells": [id], "cell_type": "markdown",
-               "revision": revision, "format": "json"}),
-    );
-    assert!(!err, "{text}");
-    assert_eq!(sc["updated"][0]["index"], 2);
-    revision = sc["revision"].as_str().unwrap().to_string();
-
-    // By negative index: -1 is the same cell, back to code.
-    let (err, text, sc) = server.call(
-        "cell_update",
-        json!({"path": path, "cells": [-1], "cell_type": "code",
-               "revision": revision, "format": "json"}),
-    );
-    assert!(!err, "{text}");
-    assert_eq!(sc["updated"][0]["index"], 2);
-    revision = sc["revision"].as_str().unwrap().to_string();
-
-    // An unknown name is an error naming what was looked for.
-    let (err, text, _) = server.call(
         "cell_edit",
-        json!({"path": path, "cell": "nope", "old_string": "a", "new_string": "a",
-               "revision": revision}),
+        json!({"path": path, "cell": 0, "old_string": "", "new_string": "x",
+               "replace_all": true, "revision": revision, "format": "json"}),
     );
-    assert!(err && text.contains("no cell with id or name"), "{text}");
-
-    // marimo: named cells resolve by name, like ids.
-    let (err, text, read) = server.call(
-        "notebook_read",
-        json!({"path": "tests/data/marimo/toplevel.py", "format": "json"}),
-    );
-    assert!(!err, "{text}");
-    assert_eq!(read["cells"][2]["name"], "addition", "{read}");
-    let revision = read["revision"].as_str().unwrap().to_string();
-    // A named, editable cell resolves by name (the read-only @app.function
-    // blocks are named too — addressing finds them; editing still refuses).
-    let (err, text, _) = server.call(
-        "cell_update",
-        json!({"path": "tests/data/marimo/toplevel.py",
-               "cells": ["cell_with_ref_and_def"],
-               "cell_type": "code", "revision": revision}),
-    );
-    assert!(!err, "{text}");
-}
-
-/// Batch insert and batch delete: one call adds several cells in order, one
-/// call removes several (all references resolve before any removal, so the
-/// caller's indexes mean the same notebook). Duplicates are refused.
-#[test]
-fn batches_insert_and_delete_several_cells_at_once() {
-    let dir = temp_dir("cell-batch");
-    let path = dir.join("nb.ipynb");
-    let mut server = Server::start(&[]);
-    let (err, text, _) = server.call(
-        "notebook_create",
-        json!({"path": path, "cells": [
-            {"cell_type": "code", "source": "keep = 1\n"},
-            {"cell_type": "code", "source": "drop_a = 1\n"},
-            {"cell_type": "code", "source": "drop_b = 2\n"},
-        ]}),
-    );
-    assert!(!err, "{text}");
-    let (err, text, read) = server.call("notebook_read", json!({"path": path, "format": "json"}));
-    assert!(!err, "{text}");
-    let mut revision = read["revision"].as_str().unwrap().to_string();
-
-    // One call: a markdown header followed by its code cell.
-    let (err, text, sc) = server.call(
-        "cell_insert",
-        json!({"path": path, "index": 0, "cells": [
-            {"cell_type": "markdown", "source": "# Section\n"},
-            {"cell_type": "code", "source": "section = True\n"},
-        ], "revision": revision, "format": "json"}),
-    );
-    assert!(!err, "{text}");
+    assert!(err, "an empty old_string must be refused: {text}");
+    assert_eq!(sc["error"], "invalid_input", "{sc}");
+    assert!(text.contains("old_string must not be empty"), "{text}");
     assert_eq!(
-        Value::Array(sc["inserted"].as_array().unwrap().clone()),
-        json!([
-            {"index": 0, "cell_type": "markdown"}, {"index": 1, "cell_type": "code"}
-        ])
+        std::fs::read(&path).must(),
+        before,
+        "the notebook bytes must not change"
     );
-    revision = sc["revision"].as_str().unwrap().to_string();
-
-    // One call: delete both drop cells together (original indexes).
-    let (err, text, sc) = server.call(
-        "cell_delete",
-        json!({"path": path, "cells": [3, 4], "revision": revision, "format": "json"}),
-    );
-    assert!(!err, "{text}");
-    assert_eq!(sc["deleted"].as_array().unwrap().len(), 2);
-    revision = sc["revision"].as_str().unwrap().to_string();
-
-    // Listing a cell twice is an error, not a double delete.
-    let (err, text, _) = server.call(
-        "cell_delete",
-        json!({"path": path, "cells": [1, 1], "revision": revision}),
-    );
-    assert!(err && text.contains("listed twice"), "{text}");
 }
 
-/// cell_update applies every requested property in one pass: type,
-/// metadata and cleared outputs together, echoing what it replaced.
+/// D09: converting a Jupyter cell type must disclose what it drops, and the
+/// result must stay schema-valid in both directions. Code to markdown loses
+/// outputs and the execution count; markdown to code loses `attachments`
+/// (a code cell does not allow that field).
 #[test]
-fn cell_update_changes_properties_in_one_call() {
-    let dir = temp_dir("cell-update");
+fn type_conversion_discloses_dropped_fields_and_stays_schema_valid() {
+    let dir = temp_dir("type-drops");
     let path = dir.join("nb.ipynb");
-    let mut server = Server::start(&[]);
-    let (err, text, _) = server.call(
-        "notebook_create",
-        json!({"path": path, "cells": [{"cell_type": "code", "source": "x = 1\n"}]}),
-    );
+    std::fs::write(
+        &path,
+        serde_json::to_string(&json!({
+            "cells": [
+                {
+                    "cell_type": "code", "execution_count": 2, "id": "a", "metadata": {},
+                    "outputs": [{"output_type": "stream", "name": "stdout", "text": ["hi\n"]}],
+                    "source": ["x = 1\n"]
+                },
+                {
+                    "cell_type": "markdown", "id": "b", "metadata": {},
+                    "attachments": {"image.png": {"image/png": "AAAA"}},
+                    "source": ["# title\n"]
+                }
+            ],
+            "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+        }))
+        .must(),
+    )
+    .must();
+    let mut server = Server::start(BIN, &[]);
+    let (err, text, sc) = server.call("notebook_read", json!({"path": path, "format": "json"}));
     assert!(!err, "{text}");
-    let (err, text, read) = server.call("notebook_read", json!({"path": path, "format": "json"}));
-    assert!(!err, "{text}");
-    let mut revision = read["revision"].as_str().unwrap().to_string();
+    let mut revision = sc["revision"].as_str().must().to_string();
 
-    // All three properties in one call.
-    let tags = json!({"tags": ["parameters"]});
+    // Code -> markdown: outputs and execution count are dropped and reported.
     let (err, text, sc) = server.call(
         "cell_update",
-        json!({"path": path, "cells": [0], "cell_type": "markdown", "metadata": tags,
-               "clear_outputs": true, "revision": revision, "format": "json"}),
+        json!({"path": path, "cells": [0], "cell_type": "markdown",
+               "revision": revision, "format": "json"}),
     );
     assert!(!err, "{text}");
-    let entry = &sc["updated"][0];
-    assert_eq!(entry["cell_type"], "markdown");
-    assert_eq!(entry["previous_type"], "code");
-    assert_eq!(entry["previous_metadata"], json!({}));
-    assert_eq!(entry["outputs_cleared"], true);
-    revision = sc["revision"].as_str().unwrap().to_string();
+    assert_eq!(sc["updated"][0]["outputs_dropped"], 1, "{sc}");
+    assert_eq!(sc["updated"][0]["execution_count_dropped"], true, "{sc}");
+    assert!(
+        sc["warning"]
+            .as_str()
+            .must()
+            .contains("dropped 1 stored output"),
+        "{sc}"
+    );
+    assert!(
+        sc["warning"]
+            .as_str()
+            .must()
+            .contains("dropped the execution count"),
+        "{sc}"
+    );
+    revision = sc["revision"].as_str().must().to_string();
 
-    // Type and metadata changes must name their cells; only clearing
-    // outputs may target every code cell implicitly.
+    // Markdown -> code without the opt-in: refused, nothing written.
+    let before_refusal = std::fs::read_to_string(&path).must();
     let (err, text, _) = server.call(
         "cell_update",
-        json!({"path": path, "cell_type": "code", "revision": revision}),
+        json!({"path": path, "cells": [1], "cell_type": "code",
+               "revision": revision, "format": "json"}),
     );
-    assert!(err && text.contains("cells is required"), "{text}");
-    let (err, text, _) = server.call(
+    assert!(err, "a conversion that would drop attachments must refuse");
+    assert!(text.contains("drop_attachments"), "{text}");
+    assert_eq!(std::fs::read_to_string(&path).must(), before_refusal);
+
+    // With the explicit opt-in: attachments are dropped and reported.
+    let (err, text, sc) = server.call(
         "cell_update",
-        json!({"path": path, "clear_outputs": true, "revision": revision}),
+        json!({"path": path, "cells": [1], "cell_type": "code",
+               "drop_attachments": true, "revision": revision, "format": "json"}),
     );
     assert!(!err, "{text}");
+    assert_eq!(sc["updated"][0]["attachments_dropped"], 1, "{sc}");
+    assert!(
+        sc["warning"].as_str().must().contains("attachments"),
+        "{sc}"
+    );
+
+    // Both conversions leave a notebook the checker accepts: no
+    // unexpected-field finding from a leftover outputs/attachments object.
+    let (err, text, sc) = server.call("notebook_check", json!({"path": path, "format": "json"}));
+    assert!(!err, "{text}");
+    let codes: Vec<&str> = sc["findings"]
+        .as_array()
+        .must()
+        .iter()
+        .map(|finding| finding["code"].as_str().must())
+        .collect();
+    assert!(!codes.contains(&"unexpected-field"), "{codes:?}");
+    assert!(!codes.contains(&"execution-count"), "{codes:?}");
 }

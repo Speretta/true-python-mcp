@@ -12,10 +12,30 @@ use ruff_python_formatter::format_module_source;
 use ruff_text_size::{TextLen, TextRange, TextSize};
 use ruff_workspace::Settings;
 
+use super::check::{not_python, python_source_type, source_kind_from, write_source_kind};
 use super::settings::resolve_settings;
-use super::{not_python, python_source_type, source_kind_from, write_source_kind};
 use crate::error::Error;
 use crate::fs;
+
+/// Format one notebook cell's source in isolation, as ruff formats a cell
+/// inside a notebook. Unlike [`format_file`], this does not re-serialize the
+/// whole notebook: the caller writes the returned source back through
+/// [`crate::notebook`]'s serializer, so every other cell stays byte-identical.
+///
+/// Notebook cells use ruff's `Ipynb` source type, the same one the
+/// whole-notebook loop uses, so magics and escapes are handled identically.
+pub fn format_cell(path: &Path, source: &str) -> Result<String, Error> {
+    let settings = resolve_settings(path)?;
+    if python_source_type(&settings, path).is_none() {
+        return Err(not_python(path));
+    }
+    let options = settings
+        .formatter
+        .to_format_options(PySourceType::Ipynb, source, Some(path));
+    crate::stack::guarded_walk(source.len(), || format_module_source(source, options))
+        .map(|printed| printed.into_code())
+        .map_err(Error::analysis)
+}
 
 /// Result of [`format_file`].
 #[derive(Debug)]

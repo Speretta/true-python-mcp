@@ -1,13 +1,11 @@
 //! Verification of the ruff integration layer against ground truth captured
 //! from the real `ruff 0.17.0` binary (see tests/data/ruff.toml, select=["F"]).
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
-mod common;
+use tpmcp_test_support::{Must, MustErr, fail, temp_dir};
 
 use std::fs;
 use std::path::Path;
 
-use common::temp_dir;
 use tpmcp::notebook::JupyterNotebook;
 use tpmcp::ruff::{self, FormatOutcome, FormatWrite, SafeFixes};
 
@@ -16,14 +14,14 @@ fn code(d: &tpmcp::ruff::Diagnostic) -> &str {
 }
 
 fn row_col(d: &tpmcp::ruff::Diagnostic) -> (usize, usize) {
-    let loc = d.location.as_ref().expect("location present");
+    let loc = d.location.as_ref().must_msg("location present");
     (loc.row, loc.column)
 }
 
 /// Read `path` into the snapshot the single-read ruff API expects (CPU-F2):
 /// ruff no longer re-reads the file, so tests hand it the bytes directly.
 fn snap(path: &Path) -> tpmcp::fs::Snapshot {
-    tpmcp::fs::read(path).unwrap()
+    tpmcp::fs::read(path).must()
 }
 
 /// A deeply nested but valid `.py` must not take the server down: ruff's
@@ -46,27 +44,27 @@ fn deeply_nested_python_does_not_crash_ruff() {
         let dir = temp_dir("deep-ruff");
         let path = dir.join("deep.py");
         let body = format!("x = {}1\n", "1+".repeat(terms - 1));
-        fs::write(&path, &body).unwrap();
+        fs::write(&path, &body).must();
         eprintln!("stage: checking ({terms} terms)");
-        let outcome = ruff::check(&path, SafeFixes::ReportOnly, snap(&path)).unwrap();
+        let outcome = ruff::check(&path, SafeFixes::ReportOnly, snap(&path)).must();
         eprintln!(
             "stage: checked, {} diagnostics; formatting (dry run)",
             outcome.diagnostics.len()
         );
-        let formatted = ruff::format_file(&path, FormatWrite::DryRun, snap(&path)).unwrap();
+        let formatted = ruff::format_file(&path, FormatWrite::DryRun, snap(&path)).must();
         eprintln!("stage: formatted ({formatted:?})");
         let _ = fs::remove_dir_all(&dir);
         eprintln!("deep-ruff child survived {terms} terms");
         return;
     }
-    let exe = std::env::current_exe().unwrap();
+    let exe = std::env::current_exe().must();
     let output = std::process::Command::new(exe)
         .arg("--exact")
         .arg("deeply_nested_python_does_not_crash_ruff")
         .arg("--nocapture")
         .env(CHILD_ENV, "1")
         .output()
-        .unwrap_or_else(|error| panic!("spawn deep-ruff child: {error}"));
+        .unwrap_or_else(|error| fail(format!("spawn deep-ruff child: {error}")));
     assert!(
         output.status.success(),
         "deep nesting killed the ruff child (exit {:?}); stderr:\n{}",
@@ -80,7 +78,7 @@ fn deeply_nested_python_does_not_crash_ruff() {
 #[test]
 fn check_python_matches_ruff_ground_truth() {
     let path = Path::new("tests/data/lint_sample.py");
-    let outcome = ruff::check(path, SafeFixes::ReportOnly, snap(path)).unwrap();
+    let outcome = ruff::check(path, SafeFixes::ReportOnly, snap(path)).must();
     assert!(!outcome.changed);
     assert!(outcome.new_revision.is_none());
 
@@ -105,7 +103,7 @@ fn check_python_matches_ruff_ground_truth() {
         .diagnostics
         .iter()
         .find(|d| code(d) == "F401")
-        .unwrap();
+        .must();
     assert!(f401.message.contains("imported but unused"));
     assert!(f401.fix.is_some(), "F401 has a safe fix");
 }
@@ -116,14 +114,14 @@ fn check_python_matches_ruff_ground_truth() {
 #[test]
 fn check_notebook_maps_cells_to_zero_based() {
     let path = Path::new("tests/data/lint_sample.ipynb");
-    let outcome = ruff::check(path, SafeFixes::ReportOnly, snap(path)).unwrap();
+    let outcome = ruff::check(path, SafeFixes::ReportOnly, snap(path)).must();
     assert_eq!(outcome.diagnostics.len(), 2);
 
     let f401 = outcome
         .diagnostics
         .iter()
         .find(|d| code(d) == "F401")
-        .expect("F401 in import cell");
+        .must_msg("F401 in import cell");
     assert_eq!(f401.cell, Some(1), "ruff cell=2 -> tpmcp cell=1");
     assert_eq!(row_col(f401), (1, 8));
 
@@ -131,7 +129,7 @@ fn check_notebook_maps_cells_to_zero_based() {
         .diagnostics
         .iter()
         .find(|d| code(d) == "F821")
-        .expect("F821 in def cell");
+        .must_msg("F821 in def cell");
     assert_eq!(f821.cell, Some(2), "ruff cell=3 -> tpmcp cell=2");
     assert_eq!(row_col(f821), (2, 12));
 }
@@ -141,18 +139,18 @@ fn check_notebook_maps_cells_to_zero_based() {
 fn check_fix_rewrites_python_file() {
     let dir = temp_dir("fix");
     let path = dir.join("sample.py");
-    fs::write(&path, "import os\nimport sys\n\n\nprint('hi')\n").unwrap();
+    fs::write(&path, "import os\nimport sys\n\n\nprint('hi')\n").must();
 
-    let outcome = ruff::check(&path, SafeFixes::Apply, snap(&path)).unwrap();
+    let outcome = ruff::check(&path, SafeFixes::Apply, snap(&path)).must();
     assert!(outcome.changed);
-    let revision = outcome.new_revision.expect("fix returns a new revision");
+    let revision = outcome.new_revision.must_msg("fix returns a new revision");
 
-    let content = fs::read_to_string(&path).unwrap();
+    let content = fs::read_to_string(&path).must();
     assert!(!content.contains("import os"), "unused import removed");
     assert!(!content.contains("import sys"), "unused import removed");
     assert!(content.contains("print('hi')"));
     assert_eq!(revision, tpmcp::fs::revision_of(content.as_bytes()));
-    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&dir).must();
 }
 
 /// format_file rewrites an unformatted Python file.
@@ -160,13 +158,13 @@ fn check_fix_rewrites_python_file() {
 fn format_rewrites_python_file() {
     let dir = temp_dir("format");
     let path = dir.join("sample.py");
-    fs::write(&path, "x  =  1\ny=[1,2,3]\n").unwrap();
+    fs::write(&path, "x  =  1\ny=[1,2,3]\n").must();
 
-    let outcome = ruff::format_file(&path, FormatWrite::InPlace, snap(&path)).unwrap();
+    let outcome = ruff::format_file(&path, FormatWrite::InPlace, snap(&path)).must();
     assert!(matches!(outcome, FormatOutcome::Written { .. }));
-    let content = fs::read_to_string(&path).unwrap();
+    let content = fs::read_to_string(&path).must();
     assert_eq!(content, "x = 1\ny = [1, 2, 3]\n");
-    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&dir).must();
 }
 
 /// check-only format reports a diff without touching the file.
@@ -175,21 +173,21 @@ fn format_check_only_reports_diff() {
     let dir = temp_dir("format-check");
     let path = dir.join("sample.py");
     let original = "x  =  1\n";
-    fs::write(&path, original).unwrap();
+    fs::write(&path, original).must();
 
-    let outcome = ruff::format_file(&path, FormatWrite::DryRun, snap(&path)).unwrap();
+    let outcome = ruff::format_file(&path, FormatWrite::DryRun, snap(&path)).must();
     match outcome {
         FormatOutcome::WouldReformat { diff } => {
-            let diff = diff.expect("text files get a diff");
+            let diff = diff.must_msg("text files get a diff");
             assert!(
                 diff.contains("-x  =  1") && diff.contains("+x = 1"),
                 "{diff}"
             );
         }
-        other => panic!("expected WouldReformat, got {other:?}"),
+        other => fail(format!("expected WouldReformat, got {other:?}")),
     }
-    assert_eq!(fs::read_to_string(&path).unwrap(), original, "untouched");
-    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(fs::read_to_string(&path).must(), original, "untouched");
+    fs::remove_dir_all(&dir).must();
 }
 
 /// Formatting an already-formatted file is a no-op.
@@ -197,12 +195,12 @@ fn format_check_only_reports_diff() {
 fn format_unchanged_is_noop() {
     let dir = temp_dir("format-noop");
     let path = dir.join("sample.py");
-    fs::write(&path, "x = 1\n").unwrap();
+    fs::write(&path, "x = 1\n").must();
     assert!(matches!(
-        ruff::format_file(&path, FormatWrite::InPlace, snap(&path)).unwrap(),
+        ruff::format_file(&path, FormatWrite::InPlace, snap(&path)).must(),
         FormatOutcome::Unchanged
     ));
-    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&dir).must();
 }
 
 /// A marimo `.py` is refused rather than formatted whole-file: whole-file
@@ -213,15 +211,15 @@ fn format_refuses_marimo_notebook() {
     let dir = temp_dir("format-marimo");
     let path = dir.join("notebook.py");
     let src = "import marimo\n\n__generated_with = \"0.25.2\"\napp = marimo.App()\n\n\n@app.cell\ndef _():\n    x = 1\n    return (x,)\n\n\nif __name__ == \"__main__\":\n    app.run()\n";
-    fs::write(&path, src).unwrap();
-    let error = ruff::format_file(&path, FormatWrite::InPlace, snap(&path)).unwrap_err();
+    fs::write(&path, src).must();
+    let error = ruff::format_file(&path, FormatWrite::InPlace, snap(&path)).must_err();
     assert!(error.to_string().contains("not supported"), "{error}");
     assert_eq!(
-        fs::read_to_string(&path).unwrap(),
+        fs::read_to_string(&path).must(),
         src,
         "the file must be untouched"
     );
-    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&dir).must();
 }
 
 /// Formatting a notebook keeps the file byte-exact canonical and formats the
@@ -248,14 +246,14 @@ fn format_notebook_stays_byte_exact() {
 }
 "#,
     )
-    .unwrap();
-    fs::write(&path, notebook.to_string_canonical()).unwrap();
+    .must();
+    fs::write(&path, notebook.to_string_canonical()).must();
 
-    let outcome = ruff::format_file(&path, FormatWrite::InPlace, snap(&path)).unwrap();
+    let outcome = ruff::format_file(&path, FormatWrite::InPlace, snap(&path)).must();
     assert!(matches!(outcome, FormatOutcome::Written { .. }));
 
-    let content = fs::read_to_string(&path).unwrap();
-    let reparsed = JupyterNotebook::parse(&content).unwrap();
+    let content = fs::read_to_string(&path).must();
+    let reparsed = JupyterNotebook::parse(&content).must();
     // Byte-exact canonical: re-serializing is a no-op.
     assert_eq!(reparsed.to_string_canonical(), content);
     // The cell was formatted (ruff strips the last line's trailing newline,
@@ -264,7 +262,7 @@ fn format_notebook_stays_byte_exact() {
     // Structure preserved.
     assert_eq!(reparsed.cells[0].cell_type, "code");
     assert!(reparsed.cells[0].extra.contains_key("outputs"));
-    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&dir).must();
 }
 
 /// F14: ruff_check on a non-Python path is a caller error, not a green "no
@@ -273,15 +271,15 @@ fn format_notebook_stays_byte_exact() {
 fn check_rejects_non_python_path() {
     let dir = temp_dir("non-python");
     let path = dir.join("notes.md");
-    fs::write(&path, "# not python\n").unwrap();
+    fs::write(&path, "# not python\n").must();
 
-    let error = ruff::check(&path, SafeFixes::ReportOnly, snap(&path)).unwrap_err();
+    let error = ruff::check(&path, SafeFixes::ReportOnly, snap(&path)).must_err();
     assert_eq!(error.kind(), "invalid_input");
     assert!(
         error.to_string().contains("not a Python file or notebook"),
         "{error}"
     );
-    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&dir).must();
 }
 
 /// CPU-F1: the settings cache is validated by `(mtime, length)` of the
@@ -292,19 +290,19 @@ fn settings_cache_invalidates_on_config_change() {
     let dir = temp_dir("settings-cache");
     let config = dir.join("ruff.toml");
     let path = dir.join("sample.py");
-    fs::write(&path, "import os\n\n\nprint(undefined_name)\n").unwrap();
+    fs::write(&path, "import os\n\n\nprint(undefined_name)\n").must();
 
     // Config selecting only F401: the undefined name is not reported.
-    fs::write(&config, "[lint]\nselect = [\"F401\"]\n").unwrap();
-    let first = ruff::check(&path, SafeFixes::ReportOnly, snap(&path)).unwrap();
+    fs::write(&config, "[lint]\nselect = [\"F401\"]\n").must();
+    let first = ruff::check(&path, SafeFixes::ReportOnly, snap(&path)).must();
     let first_codes: Vec<&str> = first.diagnostics.iter().map(code).collect();
     assert!(first_codes.contains(&"F401"), "{first_codes:?}");
     assert!(!first_codes.contains(&"F821"), "only F401: {first_codes:?}");
 
     // Same config path, different length -> the validity token differs, so the
     // cache must rebuild with the widened rule selection.
-    fs::write(&config, "[lint]\nselect = [\"F401\", \"F821\"]\n").unwrap();
-    let second = ruff::check(&path, SafeFixes::ReportOnly, snap(&path)).unwrap();
+    fs::write(&config, "[lint]\nselect = [\"F401\", \"F821\"]\n").must();
+    let second = ruff::check(&path, SafeFixes::ReportOnly, snap(&path)).must();
     let second_codes: Vec<&str> = second.diagnostics.iter().map(code).collect();
     assert!(second_codes.contains(&"F401"), "{second_codes:?}");
     assert!(
@@ -312,7 +310,7 @@ fn settings_cache_invalidates_on_config_change() {
         "F821 added: {second_codes:?}"
     );
 
-    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&dir).must();
 }
 
 /// A plain `.py` (not a marimo notebook) still reports an unused import: the
@@ -322,9 +320,9 @@ fn settings_cache_invalidates_on_config_change() {
 fn plain_python_still_reports_unused_import() {
     let dir = temp_dir("plain-f401");
     let path = dir.join("sample.py");
-    fs::write(&path, "import os\n\nprint('hi')\n").unwrap();
+    fs::write(&path, "import os\n\nprint('hi')\n").must();
 
-    let outcome = ruff::check(&path, SafeFixes::ReportOnly, snap(&path)).unwrap();
+    let outcome = ruff::check(&path, SafeFixes::ReportOnly, snap(&path)).must();
     let codes: Vec<&str> = outcome.diagnostics.iter().map(code).collect();
     assert_eq!(codes, vec!["F401"], "{:?}", outcome.diagnostics);
     let f401 = &outcome.diagnostics[0];
@@ -333,7 +331,7 @@ fn plain_python_still_reports_unused_import() {
         "{}",
         f401.message
     );
-    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&dir).must();
 }
 
 /// A synthetic marimo `.py` linted per cell drops the scaffolding false
@@ -348,7 +346,7 @@ fn marimo_lint_filters_scaffolding_noise() {
         dir.join("ruff.toml"),
         "[lint]\nselect = [\"F401\", \"F811\", \"F821\", \"PLR1711\", \"I001\", \"C408\"]\n",
     )
-    .unwrap();
+    .must();
     let path = dir.join("notebook.py");
     fs::write(
         &path,
@@ -378,9 +376,9 @@ if __name__ == "__main__":
     app.run()
 "#,
     )
-    .unwrap();
+    .must();
 
-    let outcome = ruff::check(&path, SafeFixes::ReportOnly, snap(&path)).unwrap();
+    let outcome = ruff::check(&path, SafeFixes::ReportOnly, snap(&path)).must();
     let codes: Vec<&str> = outcome.diagnostics.iter().map(code).collect();
     assert_eq!(
         codes,
@@ -403,10 +401,10 @@ if __name__ == "__main__":
         .diagnostics
         .iter()
         .find(|d| code(d) == "F821")
-        .expect("F821 present");
+        .must_msg("F821 present");
     assert!(f821.message.contains("undefined_name"), "{}", f821.message);
 
-    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&dir).must();
 }
 
 /// I001 in marimo cell lint keeps exactly the flavor ruff-on-the-file
@@ -417,7 +415,7 @@ if __name__ == "__main__":
 #[test]
 fn marimo_i001_keeps_order_and_drops_the_formatting_artifact() {
     let dir = temp_dir("marimo-i001");
-    fs::write(dir.join("ruff.toml"), "[lint]\nselect = [\"I001\"]\n").unwrap();
+    fs::write(dir.join("ruff.toml"), "[lint]\nselect = [\"I001\"]\n").must();
     let path = dir.join("notebook.py");
     fs::write(
         &path,
@@ -446,9 +444,9 @@ if __name__ == "__main__":
     app.run()
 "#,
     )
-    .unwrap();
+    .must();
 
-    let outcome = ruff::check(&path, SafeFixes::ReportOnly, snap(&path)).unwrap();
+    let outcome = ruff::check(&path, SafeFixes::ReportOnly, snap(&path)).must();
     let codes: Vec<&str> = outcome.diagnostics.iter().map(code).collect();
     assert_eq!(codes, vec!["I001"], "{:?}", outcome.diagnostics);
     // The kept one is cell 1's unsorted pair; cell 0's import+code is clean
@@ -460,5 +458,5 @@ if __name__ == "__main__":
         outcome.diagnostics
     );
 
-    fs::remove_dir_all(&dir).unwrap();
+    fs::remove_dir_all(&dir).must();
 }

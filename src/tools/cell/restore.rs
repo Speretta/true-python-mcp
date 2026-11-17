@@ -1,0 +1,300 @@
+//! Cell restore and update: identity-preserving edits.
+
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::CallToolResult;
+use rmcp::{tool, tool_router};
+use serde_json::{Value, json};
+
+use crate::error::Error;
+use crate::notebook::Notebook;
+use crate::server::Tpmcp;
+use crate::tools::{blocking, mutation_result, with_notebook};
+
+use super::request::{CellRestoreArgs, CellUpdateArgs, resolve_indices};
+
+#[tool_router(router = cell_restore_router, vis = "pub")]
+impl Tpmcp {
+    #[tool(
+        title = "Restore Deleted Cell",
+        description = "Restore a cell deleted by cell_delete: pass one entry of the deleted \
+                       payload back unchanged, or adjust it deliberately. Jupyter keeps source, \
+                       metadata, outputs, execution_count and attachments, and reuses the \
+                       deleted id when it is still free (otherwise a fresh id is minted and \
+                       reported), so a restore never creates a duplicate id. marimo rebuilds an \
+                       app code or markdown cell from the source and keeps the cell name; a \
+                       name already used by another cell is refused, and a setup/function/class \
+                       block is refused. Inserts at index (0-based; default the recorded index, \
+                       clamped to the notebook length). Returns the new revision. This is the \
+                       only tool that restores stored outputs. Example: {\"cell\": <one deleted \
+                       entry>, \"index\": 2}.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = false,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn cell_restore(
+        &self,
+        Parameters(args): Parameters<CellRestoreArgs>,
+    ) -> Result<CallToolResult, Error> {
+        blocking(move || {
+            let requested = args.index.unwrap_or(args.cell.index);
+            let cell_type = args.cell.cell_type.as_str();
+            let ((index, outcome, notices), new_revision) =
+                with_notebook(&args.path, &args.revision, |notebook| {
+                    let index = requested.min(notebook.cells().len());
+                    let before = notebook.cells().len();
+                    let outcome = notebook.restore_cell(
+                        index,
+                        cell_type,
+                        &args.cell.source,
+                        args.cell.extra,
+                    )?;
+                    // The same after-mutation fixup every insert runs: a
+                    // restored markdown cell needs the `mo` definition, and
+                    // the scaffold is inserted at index 0, so the reported
+                    // index is the cell's final position.
+                    let notices = notebook.finalize_mutation(index)?;
+                    let shift = notebook.cells().len() - before - 1;
+                    Ok((index + shift, outcome, notices))
+                })?;
+            // The identity is part of the answer: the caller needs to know
+            // whether the original id came back or a fresh one was minted.
+            let mut notes = Vec::new();
+            if let Some(id) = &outcome.id {
+                notes.push(if outcome.id_reused {
+                    format!("id: {id} (reused)")
+                } else {
+                    format!("id: {id} (new; the deleted id was taken, unusable, or absent)")
+                });
+            }
+            if !outcome.dropped_fields.is_empty() {
+                notes.push(format!(
+                    "fields the target cannot store on this cell, dropped: {}",
+                    outcome.dropped_fields.join(", ")
+                ));
+            }
+            notes.extend(notices);
+            let warning = (!notes.is_empty()).then(|| notes.join("\n"));
+            let id = outcome.id.clone();
+            let id_reused = outcome.id_reused;
+            let dropped = outcome.dropped_fields.clone();
+            Ok(mutation_result(
+                args.format,
+                format!("restored cell {index} (0-based, {cell_type})"),
+                &args.path,
+                &new_revision,
+                || warning.clone(),
+                || {
+                    json!({
+                        "cell": index,
+                        "cell_type": cell_type,
+                        "id": id,
+                        "id_reused": id_reused,
+                        "dropped_fields": dropped,
+                    })
+                },
+            ))
+        })
+        .await
+    }
+}
+
+#[tool_router(router = cell_update_router, vis = "pub")]
+impl Tpmcp {
+    #[tool(
+        title = "Update Cell Properties",
+        description = "Change cell properties: type (code, markdown, raw), metadata (Jupyter \
+                       only; full replace, the previous value comes back in the answer), and/or \
+                       clear outputs (Jupyter only). Give cells (index, Jupyter id or marimo \
+                       name) or omit it to target every code cell, what clearing all outputs \
+                       usually wants. At least one property is required. Jupyter conversions \
+                       disclose dropped outputs and the execution count; a markdown/raw to code \
+                       conversion that would drop attachments is refused unless \
+                       drop_attachments=true. marimo converts code to markdown (wrapping the \
+                       source in mo.md(...)) and back. Returns the new revision. Address by \
+                       0-based index, Jupyter id or marimo name; \"2\" falls back to an index. Example: \
+                       {\"cells\": [2], \"clear_outputs\": true}.",
+        annotations(
+            read_only_hint = false,
+            destructive_hint = true,
+            idempotent_hint = false,
+            open_world_hint = false
+        )
+    )]
+    async fn cell_update(
+        &self,
+        Parameters(args): Parameters<CellUpdateArgs>,
+    ) -> Result<CallToolResult, Error> {
+        blocking(move || {
+            if args.cell_type.is_none() && args.metadata.is_none() && !args.clear_outputs {
+                return Err(Error::invalid_input(
+                    "provide at least one of cell_type, metadata, clear_outputs",
+                ));
+            }
+            // Only clearing outputs may target "every code cell" implicitly;
+            // changing type or replacing metadata must name its cells.
+            if (args.cell_type.is_some() || args.metadata.is_some()) && args.cells.is_none() {
+                return Err(Error::invalid_input(
+                    "cells is required with cell_type or metadata (omit it only to clear \
+                     outputs everywhere)",
+                ));
+            }
+            let new_type = args
+                .cell_type
+                .as_ref()
+                .map(|kind| kind.as_str().to_string());
+            let ((updated, warning), new_revision) =
+                with_notebook(&args.path, &args.revision, |notebook| {
+                    let targets: Vec<usize> = match &args.cells {
+                        Some(refs) => resolve_indices(notebook.cells(), refs)?,
+                        None => (0..notebook.cells().len())
+                            .filter(|index| notebook.cells()[*index].cell_type == "code")
+                            .collect(),
+                    };
+                    let mut updated = Vec::new();
+                    // Disclosures are recorded with the pre-scaffold index:
+                    // the fixup may insert the marimo `mo` cell at index 0,
+                    // which shifts every index in the answer and in the
+                    // warning text. `shift` is applied to both below.
+                    let mut disclosures: Vec<(usize, String)> = Vec::new();
+                    let before = notebook.cells().len();
+                    let mut markdown_index = None;
+                    for index in targets {
+                        let mut entry =
+                            Value::Object([("index".into(), json!(index))].into_iter().collect());
+                        // Outputs first: a code->markdown conversion would
+                        // leave nothing to clear, and one call should not
+                        // fail on its own ordering.
+                        if args.clear_outputs {
+                            notebook.clear_outputs(Some(index))?;
+                            entry["outputs_cleared"] = json!(true);
+                        }
+                        if let Some(metadata) = &args.metadata {
+                            let previous = notebook.set_metadata(index, metadata.clone())?;
+                            entry["previous_metadata"] = json!(previous);
+                        }
+                        if let Some(new_type) = &new_type {
+                            let previous = notebook.cells()[index].cell_type.clone();
+                            // An attachment would be dropped by the conversion:
+                            // refuse before mutating, so the default path can
+                            // never lose it silently. The explicit opt-in
+                            // reports the count below.
+                            let attachments =
+                                notebook.cells()[index].extra.contains_key("attachments");
+                            if attachments && new_type == "code" && !args.drop_attachments {
+                                return Err(Error::invalid_input(format!(
+                                    "cell {index}: converting {previous} to code would drop its \
+                                     attachments; pass drop_attachments=true to convert anyway \
+                                     and lose the field, or keep the cell markdown"
+                                )));
+                            }
+                            let dropped = notebook.convert_type(index, new_type)?;
+                            if dropped.outputs > 0 {
+                                entry["outputs_dropped"] = json!(dropped.outputs);
+                                disclosures.push((
+                                    index,
+                                    format!(
+                                        "converting {previous} to {new_type} dropped {} stored \
+                                         output(s)",
+                                        dropped.outputs
+                                    ),
+                                ));
+                            }
+                            // A cell can have run with no stored outputs; the
+                            // count is a separate fact, so report it even
+                            // when `outputs` was already empty.
+                            if dropped.execution_count {
+                                entry["execution_count_dropped"] = json!(true);
+                                disclosures.push((
+                                    index,
+                                    format!(
+                                        "converting {previous} to {new_type} dropped the \
+                                         execution count (the cell had run)"
+                                    ),
+                                ));
+                            }
+                            if dropped.attachments > 0 {
+                                entry["attachments_dropped"] = json!(dropped.attachments);
+                                disclosures.push((
+                                    index,
+                                    format!(
+                                        "converting {previous} to {new_type} dropped {} \
+                                         attachment field(s); a {new_type} cell cannot store \
+                                         \"attachments\"",
+                                        dropped.attachments
+                                    ),
+                                ));
+                            }
+                            if markdown_index.is_none() && notebook.cells()[index].is_markdown() {
+                                markdown_index = Some(index);
+                            }
+                            entry["cell_type"] = json!(new_type);
+                            entry["previous_type"] = json!(previous);
+                        }
+                        updated.push(entry);
+                    }
+                    // One fixup after the whole batch: the marimo `mo`
+                    // scaffold is inserted at index 0, so per-target fixups
+                    // would make every later warning and index point at the
+                    // wrong cell.
+                    let notices = match markdown_index {
+                        Some(index) => notebook.finalize_mutation(index)?,
+                        None => Vec::new(),
+                    };
+                    let shift = notebook.cells().len() - before;
+                    let mut warnings: Vec<String> = disclosures
+                        .into_iter()
+                        .map(|(index, message)| format!("cell {}: {message}", index + shift))
+                        .collect();
+                    warnings.extend(notices);
+                    // The scaffold shifts the reported indexes with it.
+                    if shift > 0 {
+                        for entry in &mut updated {
+                            if let Some(index) = entry["index"].as_u64() {
+                                entry["index"] = json!(index + shift as u64);
+                            }
+                        }
+                    }
+                    Ok((updated, warnings))
+                })?;
+            // The previous metadata is echoed so it can be restored from
+            // the answer alone (the disclosure cell_set_metadata made).
+            let echoes: Vec<String> = updated
+                .iter()
+                .filter_map(|entry| {
+                    let index = entry.get("index")?;
+                    let previous = entry.get("previous_metadata")?;
+                    Some(format!(
+                        "cell {index} previous metadata:\n```json\n{}\n```",
+                        serde_json::to_string_pretty(previous)
+                            .unwrap_or_else(|_| previous.to_string())
+                    ))
+                })
+                .collect();
+            let warning_text = (!warning.is_empty()).then(|| warning.join("\n\n"));
+            Ok(mutation_result(
+                args.format,
+                format!("updated {} cell(s)", updated.len()),
+                &args.path,
+                &new_revision,
+                || {
+                    let mut parts = echoes;
+                    if let Some(warning) = &warning_text {
+                        parts.push(warning.clone());
+                    }
+                    (!parts.is_empty()).then(|| parts.join("\n\n"))
+                },
+                || {
+                    let mut value = json!({"updated": updated});
+                    if let Some(warning) = &warning_text {
+                        value["warning"] = json!(warning);
+                    }
+                    value
+                },
+            ))
+        })
+        .await
+    }
+}

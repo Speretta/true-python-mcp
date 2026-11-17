@@ -1,0 +1,17 @@
+[package]
+name = "tpmcp-test-support"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+blake3 = "1.8.7"
+serde_json = "1.0.154"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

@@ -36,6 +36,41 @@ pub enum Error {
         current: String,
     },
 
+    /// The caller-supplied string is not a tpmcp revision token.
+    #[error(
+        "invalid revision {value:?}: expected b3:<16 lowercase hex> (the BLAKE3 content \
+         token returned by notebook_read, py_read, or ruff_format with check=true)"
+    )]
+    InvalidRevision { value: String },
+
+    /// The caller-supplied revision uses a foreign scheme: a host read tool's
+    /// SHA-256 fingerprint, which can never match tpmcp's BLAKE3 token.
+    #[error(
+        "revision {value:?} for {} is not a tpmcp revision: tpmcp uses b3:<16 lowercase \
+         hex> (BLAKE3); a 64-hex or sha256: value is a host read tool's SHA-256 \
+         fingerprint and never matches. Read the file with notebook_read or py_read (or \
+         ruff_format with check=true) and pass the b3: revision it returns",
+        path.display()
+    )]
+    ForeignRevision { path: PathBuf, value: String },
+
+    /// The path no longer resolves to the file the revision was verified
+    /// against: a symlink was retargeted, or the entry was replaced, between
+    /// the read and the write.
+    #[error(
+        "the path {} now resolves to {}, not {}: a symlink was retargeted or the file \
+         was replaced between the read and the write; nothing was written. Re-read the \
+         file and retry with its current revision",
+        path.display(),
+        now.display(),
+        was.display()
+    )]
+    Retargeted {
+        path: PathBuf,
+        was: PathBuf,
+        now: PathBuf,
+    },
+
     /// The file is not valid UTF-8; tpmcp only edits text.
     #[error("file is not valid UTF-8 text: {}", path.display())]
     NotUtf8 { path: PathBuf },
@@ -122,6 +157,9 @@ impl Error {
             Self::NotFound { .. } => "not_found",
             Self::AlreadyExists { .. } => "already_exists",
             Self::Conflict { .. } => "conflict",
+            Self::InvalidRevision { .. } => "invalid_revision",
+            Self::ForeignRevision { .. } => "foreign_revision",
+            Self::Retargeted { .. } => "retargeted",
             Self::NotUtf8 { .. } => "not_utf8",
             Self::TooLarge { .. } => "too_large",
             Self::Parse { .. } => "parse_error",
@@ -147,8 +185,20 @@ impl Error {
                 obj.insert("expected_revision".into(), Value::String(expected.clone()));
                 obj.insert("current_revision".into(), Value::String(current.clone()));
             }
+            Self::Retargeted { path, was, now } => {
+                obj.insert("path".into(), Value::String(path.display().to_string()));
+                obj.insert(
+                    "verified_target".into(),
+                    Value::String(was.display().to_string()),
+                );
+                obj.insert(
+                    "current_target".into(),
+                    Value::String(now.display().to_string()),
+                );
+            }
             Self::NotFound { path }
             | Self::AlreadyExists { path }
+            | Self::ForeignRevision { path, .. }
             | Self::NotUtf8 { path }
             | Self::TooLarge { path, .. }
             | Self::Parse { path, .. } => {
@@ -159,7 +209,10 @@ impl Error {
                     obj.insert("path".into(), Value::String(path.display().to_string()));
                 }
             }
-            Self::InvalidInput { .. } | Self::Analysis { .. } | Self::Internal { .. } => {}
+            Self::InvalidRevision { .. }
+            | Self::InvalidInput { .. }
+            | Self::Analysis { .. }
+            | Self::Internal { .. } => {}
         }
         Value::Object(obj)
     }
@@ -176,7 +229,6 @@ impl IntoCallToolResult for Error {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
 mod tests {
     use super::*;
 

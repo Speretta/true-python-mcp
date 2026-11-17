@@ -1,15 +1,16 @@
 use anyhow::Context;
 use clap::Parser;
 use rmcp::{ServiceExt, transport::stdio};
-use tpmcp::server::Tpmcp;
+use tpmcp::server::{ToolSet, Tpmcp};
 
 /// Python and Jupyter notebook MCP server.
 #[derive(Parser)]
 #[command(name = "tpmcp", version, about)]
 struct Cli {
     /// Also expose generic Python/text file tools (py_read, py_write,
-    /// py_edit, file_copy, file_move). Off by default: coding hosts (opencode,
-    /// Claude Code, VS Code, Cursor) already provide native file tools.
+    /// py_edit, file_copy, file_move, file_delete). Off by default: coding
+    /// hosts (opencode, Claude Code, VS Code, Cursor) already provide native
+    /// file tools.
     #[arg(long)]
     file_tools: bool,
 }
@@ -32,7 +33,12 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let service = Tpmcp::new(cli.file_tools)
+    let tools = if cli.file_tools {
+        ToolSet::NotebookAndFiles
+    } else {
+        ToolSet::Notebook
+    };
+    let service = Tpmcp::new(tools)
         .serve(stdio())
         .await
         .context("failed to start MCP server on stdio")?;

@@ -23,13 +23,12 @@ use crate::ty;
 pub struct TyCheckArgs {
     /// Path to a .py/.pyi file or a .ipynb notebook to type-check.
     pub path: PathBuf,
-    /// Optional path to a Python interpreter or a virtual-environment root to
-    /// type-check against (resolves its site-packages). Omit to auto-discover
-    /// the environment: VIRTUAL_ENV, CONDA_PREFIX, then a `.venv`/`venv`
-    /// ancestor walk, then the system Python.
+    /// Optional Python interpreter or virtual-environment root to check
+    /// against. Omit to auto-discover (VIRTUAL_ENV, CONDA_PREFIX, .venv/venv,
+    /// then the system Python).
     #[serde(default)]
     pub python: Option<PathBuf>,
-    /// Result format, "markdown" (default) or "json".
+    /// "markdown" (default) or "json".
     #[serde(default)]
     pub format: Format,
 }
@@ -38,19 +37,17 @@ pub struct TyCheckArgs {
 impl Tpmcp {
     #[tool(
         title = "Type Check",
-        description = "Type-check a Python file or Jupyter notebook with Astral's ty (compiled \
-                       in, no interpreter, no subprocess). Verifies types against annotations, \
-                       imports and the standard library. Pass `python` to check against a \
-                       specific interpreter or virtual environment (resolves its site-packages); \
-                       omit to auto-discover the environment (VIRTUAL_ENV, CONDA_PREFIX, a \
-                       `.venv`/`venv` ancestor walk, then the system Python). Notebook \
-                       diagnostics carry a 0-based `cell` index and a cell-relative line. marimo \
-                       .py files are checked as plain Python (their cells are untyped defs, so \
-                       cross-cell types are not statically visible). Per-rule severities come \
-                       from the project's ty.toml [rules] or pyproject.toml [tool.ty.rules] \
-                       (ignore/warn/error); the response discloses which config applied and \
-                       anything in it tpmcp did not honor. Reports the current revision; \
-                       read-only.",
+        description = "Type-check a .py/.pyi file or .ipynb notebook with Astral's ty (compiled \
+                       in, no interpreter, no subprocess), against annotations, imports and the \
+                       standard library. Pass python to pin an interpreter or virtual \
+                       environment; omit to auto-discover (VIRTUAL_ENV, CONDA_PREFIX, a \
+                       .venv/venv ancestor walk, then the system Python). Notebook diagnostics \
+                       carry a 0-based cell index and a cell-relative line. marimo .py files are \
+                       checked as plain Python, so cross-cell types are not statically visible. \
+                       Per-rule severities come from ty.toml [rules] or pyproject.toml \
+                       [tool.ty.rules]; the response names the config that applied and anything \
+                       in it tpmcp did not honor. Read-only; reports the current revision. \
+                       Example: {\"path\": \"app.py\"}.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -67,7 +64,7 @@ impl Tpmcp {
             // revision and the bytes the checker parses, so a notebook's
             // diagnostics are computed from exactly these bytes.
             let snapshot = fs::read(&args.path)?;
-            let src_root = args.path.parent().unwrap_or_else(|| Path::new("."));
+            let src_root = ty::source_root(&args.path);
             let diagnostics =
                 ty::check_snapshot_with_python(&args.path, &snapshot, args.python.as_deref())?;
             // Disclose the environment the check actually targeted: which

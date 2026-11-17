@@ -30,14 +30,19 @@ tpmcp answers:
 
 ````markdown
 ty check: examples/demo/ty_bug.py
-revision: 48d8e3328fd98d1d
+revision: b3:48d8e3328fd98d1d
+python_version: 3.14
+version_source: site_packages_layout
+environment: /usr
+rules_config: ty defaults (no ty.toml or [tool.ty] found)
 1 diagnostic(s)
 
 7:20 invalid-assignment Object of type `Literal["9.99"]` is not assignable to `float`
 ````
 
 The answer names the file, reports the current revision on the
-`revision: 48d8e3328fd98d1d` line (a fingerprint of the file contents) and
+`revision: b3:48d8e3328fd98d1d` line (a fingerprint of the file contents),
+names the Python version, environment and rules config the check used, and
 lists one diagnostic: `invalid-assignment` at line 7, column 20. The message
 names both types: the `Literal["9.99"]` string is not assignable to the `float`
 annotation.
@@ -59,7 +64,11 @@ tpmcp answers:
 
 ````markdown
 ty check: examples/demo/ty_bug.ipynb
-revision: ab44d46c50b3e283
+revision: b3:ab44d46c50b3e283
+python_version: 3.14
+version_source: site_packages_layout
+environment: /usr
+rules_config: ty defaults (no ty.toml or [tool.ty] found)
 1 diagnostic(s)
 
 cell 2 2:16 invalid-assignment Object of type `Literal["9.99"]` is not assignable to `float`
@@ -88,7 +97,7 @@ tpmcp answers:
 
 ````markdown
 notebook: examples/demo/ty_bug.ipynb
-revision: ab44d46c50b3e283
+revision: b3:ab44d46c50b3e283
 cells: 3 (2 code, 1 markdown) · nbformat 4.5
 
 ### [0] markdown · 1 lines · id 0e42b380
@@ -127,7 +136,7 @@ revision from the read:
     "path": "examples/demo/ty_bug.ipynb",
     "cell": 2,
     "source": "print(\"calculating\")\nprice: float = 9.99\nprint(format_price(price))",
-    "revision": "ab44d46c50b3e283"
+    "revision": "b3:ab44d46c50b3e283"
   }
 }
 ````
@@ -135,9 +144,9 @@ revision from the read:
 tpmcp answers:
 
 ````markdown
-updated source of cell 2
+updated source of cell 2 (0-based)
 path: examples/demo/ty_bug.ipynb
-revision: fe042f360f796138
+revision: b3:fe042f360f796138
 
 ### [2] code · 3 lines
 ```python
@@ -145,6 +154,8 @@ revision: fe042f360f796138
    2 | price: float = 9.99
    3 | print(format_price(price))
 ```
+
+bytes: 69 -> 67 (3 line(s))
 ````
 
 The edit landed and the file got a new revision, `fe042f360f796138`. Only
@@ -167,7 +178,11 @@ tpmcp answers:
 
 ````markdown
 ty check: examples/demo/ty_bug.ipynb
-revision: fe042f360f796138
+revision: b3:fe042f360f796138
+python_version: 3.14
+version_source: site_packages_layout
+environment: /usr
+rules_config: ty defaults (no ty.toml or [tool.ty] found)
 no type errors found
 ````
 

@@ -3,23 +3,41 @@
 //! 3.11`), plus the file-level behavior around it: cell mapping, no-op
 //! writes and input guards.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
-mod common;
+use tpmcp_test_support::{
+    Must, MustErr, concise_codes, concise_entries, fail, ground_truth_ty, run_ty, run_ty_in,
+    synthetic_marimo, temp_dir,
+};
 
 use std::path::Path;
 
-use common::{
-    code, codes, concise_codes, concise_entries, entries, ground_truth_ty, row_col, run_ty,
-    run_ty_in, temp_dir,
-};
 use serde_json::json;
 use tpmcp::ty;
+
+fn code(d: &tpmcp::ruff::Diagnostic) -> &str {
+    d.code.as_deref().unwrap_or("")
+}
+
+fn row_col(d: &tpmcp::ruff::Diagnostic) -> (usize, usize) {
+    let loc = d.location.as_ref().must_msg("location present");
+    (loc.row, loc.column)
+}
+
+fn codes(diagnostics: &[tpmcp::ruff::Diagnostic]) -> Vec<String> {
+    diagnostics.iter().map(|d| code(d).to_string()).collect()
+}
+
+fn entries(diagnostics: &[tpmcp::ruff::Diagnostic]) -> Vec<(String, String)> {
+    diagnostics
+        .iter()
+        .map(|d| (d.severity.clone(), code(d).to_string()))
+        .collect()
+}
 
 /// Ground truth (ty 0.0.19, --output-format concise --python-version 3.11):
 ///   invalid-assignment 1:10, invalid-return-type 5:12, invalid-argument-type 12:8
 #[test]
 fn check_python_matches_ty_ground_truth() {
-    let diagnostics = ty::check_path(Path::new("tests/data/ty/bad.py")).unwrap();
+    let diagnostics = ty::check_path(Path::new("tests/data/ty/bad.py")).must();
     let got: Vec<(String, usize, usize)> = diagnostics
         .iter()
         .map(|d| (code(d).to_string(), row_col(d).0, row_col(d).1))
@@ -39,7 +57,7 @@ fn check_python_matches_ty_ground_truth() {
     let assignment = diagnostics
         .iter()
         .find(|d| code(d) == "invalid-assignment")
-        .unwrap();
+        .must();
     assert!(assignment.message.contains("not assignable"));
 }
 
@@ -48,7 +66,7 @@ fn check_python_matches_ty_ground_truth() {
 /// the cell.
 #[test]
 fn check_notebook_maps_cells_to_zero_based() {
-    let diagnostics = ty::check_path(Path::new("tests/data/ty/cross_cell.ipynb")).unwrap();
+    let diagnostics = ty::check_path(Path::new("tests/data/ty/cross_cell.ipynb")).must();
     assert_eq!(diagnostics.len(), 1);
     let diagnostic = &diagnostics[0];
     assert_eq!(code(diagnostic), "invalid-argument-type");
@@ -60,7 +78,7 @@ fn check_notebook_maps_cells_to_zero_based() {
 /// concatenation and is skipped; the sibling typed cell still reports.
 #[test]
 fn magic_cell_is_skipped_like_ruff() {
-    let diagnostics = ty::check_path(Path::new("tests/data/ty/magic_cell.ipynb")).unwrap();
+    let diagnostics = ty::check_path(Path::new("tests/data/ty/magic_cell.ipynb")).must();
     assert_eq!(diagnostics.len(), 1);
     let diagnostic = &diagnostics[0];
     assert_eq!(code(diagnostic), "invalid-assignment");
@@ -76,14 +94,14 @@ fn magic_cell_is_skipped_like_ruff() {
 fn marimo_py_is_checked_as_plain_python() {
     let dir = temp_dir("ty-marimo");
     let path = dir.join("app.py");
-    let content = common::synthetic_marimo(&["x: int = \"oops\""]);
-    std::fs::write(&path, &content).unwrap();
+    let content = synthetic_marimo(&["x: int = \"oops\""]);
+    std::fs::write(&path, &content).must();
 
-    let diagnostics = ty::check_path(&path).unwrap();
+    let diagnostics = ty::check_path(&path).must();
     let assignment = diagnostics
         .iter()
         .find(|d| code(d) == "invalid-assignment")
-        .expect("the marimo cell's type error is reported");
+        .must_msg("the marimo cell's type error is reported");
     // A plain file carries no cell index, even though the error sits inside a
     // marimo cell body.
     assert!(diagnostics.iter().all(|d| d.cell.is_none()));
@@ -92,9 +110,9 @@ fn marimo_py_is_checked_as_plain_python() {
         .lines()
         .position(|line| line.contains("x: int = \"oops\""))
         .map(|i| i + 1)
-        .unwrap();
+        .must();
     assert_eq!(row_col(assignment).0, row);
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }
 
 /// Ground truth (ty 0.0.19): a `.pyi` with an undefined name in an annotation
@@ -102,7 +120,7 @@ fn marimo_py_is_checked_as_plain_python() {
 /// stub's own annotations are trusted — so this is the stub error to pin.)
 #[test]
 fn stub_pyi_is_checked() {
-    let diagnostics = ty::check_path(Path::new("tests/data/ty/stub.pyi")).unwrap();
+    let diagnostics = ty::check_path(Path::new("tests/data/ty/stub.pyi")).must();
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(code(&diagnostics[0]), "unresolved-reference");
     assert_eq!(row_col(&diagnostics[0]), (1, 12));
@@ -112,7 +130,7 @@ fn stub_pyi_is_checked() {
 /// unsupported-operator at the value span.
 #[test]
 fn stdlib_operator_mismatch_is_mapped() {
-    let diagnostics = ty::check_path(Path::new("tests/data/ty/stdlib_mismatch.py")).unwrap();
+    let diagnostics = ty::check_path(Path::new("tests/data/ty/stdlib_mismatch.py")).must();
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(code(&diagnostics[0]), "unsupported-operator");
     assert_eq!(row_col(&diagnostics[0]), (1, 10));
@@ -124,7 +142,7 @@ fn stdlib_operator_mismatch_is_mapped() {
 /// pins that the embedded checker follows imports, not just the single file.
 #[test]
 fn cross_file_import_resolves_types() {
-    let diagnostics = ty::check_path(Path::new("tests/data/ty/uses_defs.py")).unwrap();
+    let diagnostics = ty::check_path(Path::new("tests/data/ty/uses_defs.py")).must();
     assert_eq!(diagnostics.len(), 1);
     assert_eq!(code(&diagnostics[0]), "invalid-argument-type");
     assert_eq!(row_col(&diagnostics[0]), (3, 8));
@@ -141,7 +159,7 @@ fn cross_file_import_resolves_types() {
 fn clean_and_untyped_files_are_empty() {
     for file in ["good.py", "untyped.py", "imports.py"] {
         let path = format!("tests/data/ty/{file}");
-        let diagnostics = ty::check_path(Path::new(&path)).unwrap();
+        let diagnostics = ty::check_path(Path::new(&path)).must();
         assert!(diagnostics.is_empty(), "{file}: got {diagnostics:?}");
     }
 }
@@ -190,7 +208,7 @@ fn check_matches_ty_ground_truth() {
                 path.as_str(),
             ],
         ));
-        let our_codes = codes(&ty::check_path(Path::new(&path)).unwrap());
+        let our_codes = codes(&ty::check_path(Path::new(&path)).must());
         assert_eq!(
             cli_codes, our_codes,
             "{file}: codes diverge from ty==0.0.19"
@@ -234,8 +252,8 @@ fn rule_config_matches_ty_ground_truth() {
     ];
     for (index, &(config_name, config_body, expected)) in cases.iter().enumerate() {
         let dir = temp_dir(&format!("ty-rules-{index}"));
-        std::fs::write(dir.join("probe.py"), "import definitely_not_a_module_xyz\n").unwrap();
-        std::fs::write(dir.join(config_name), config_body).unwrap();
+        std::fs::write(dir.join("probe.py"), "import definitely_not_a_module_xyz\n").must();
+        std::fs::write(dir.join(config_name), config_body).must();
 
         let cli = concise_entries(&run_ty_in(
             &ty_bin,
@@ -252,7 +270,7 @@ fn rule_config_matches_ty_ground_truth() {
                 "probe.py",
             ],
         ));
-        let ours = entries(&ty::check_path(&dir.join("probe.py")).unwrap());
+        let ours = entries(&ty::check_path(&dir.join("probe.py")).must());
         let ours_refs: Vec<(&str, &str)> = ours
             .iter()
             .map(|(severity, code)| (severity.as_str(), code.as_str()))
@@ -265,7 +283,7 @@ fn rule_config_matches_ty_ground_truth() {
             ours_refs, expected,
             "{config_name} {config_body:?}: the frozen verdict drifted"
         );
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).must();
     }
 }
 
@@ -296,22 +314,22 @@ fn deeply_nested_python_does_not_crash_ty() {
         let dir = temp_dir("deep-ty");
         let path = dir.join("deep.py");
         let body = format!("x = {}1\n", "1+".repeat(terms - 1));
-        std::fs::write(&path, &body).unwrap();
+        std::fs::write(&path, &body).must();
         eprintln!("stage: checking ({terms} terms)");
-        let diagnostics = ty::check_path(&path).unwrap();
+        let diagnostics = ty::check_path(&path).must();
         eprintln!("stage: checked, {} diagnostics", diagnostics.len());
         let _ = std::fs::remove_dir_all(&dir);
         eprintln!("deep-ty child survived {terms} terms");
         return;
     }
-    let exe = std::env::current_exe().unwrap();
+    let exe = std::env::current_exe().must();
     let output = std::process::Command::new(exe)
         .arg("--exact")
         .arg("deeply_nested_python_does_not_crash_ty")
         .arg("--nocapture")
         .env(CHILD_ENV, "1")
         .output()
-        .unwrap_or_else(|error| panic!("spawn deep-ty child: {error}"));
+        .unwrap_or_else(|error| fail(format!("spawn deep-ty child: {error}")));
     assert!(
         output.status.success(),
         "deep nesting killed the ty child (exit {:?}); stderr:\n{}",
@@ -330,7 +348,7 @@ fn ty_check_is_byte_exact_noop() {
                    "metadata": {}, "outputs": [], "source": ["y: int = \"oops\"\n"]}],
         "metadata": {}, "nbformat": 4, "nbformat_minor": 5
     }))
-    .unwrap();
+    .must();
     let cases: [(&str, &str); 3] = [
         ("plain.py", "x: int = 1\n"),
         ("stub.pyi", "def f() -> int: ...\n"),
@@ -339,18 +357,18 @@ fn ty_check_is_byte_exact_noop() {
     for (name, content) in cases {
         let dir = temp_dir("ty-noop");
         let path = dir.join(name);
-        std::fs::write(&path, content).unwrap();
-        let before = std::fs::read(&path).unwrap();
+        std::fs::write(&path, content).must();
+        let before = std::fs::read(&path).must();
         let _ = ty::check_path(&path);
-        let after = std::fs::read(&path).unwrap();
+        let after = std::fs::read(&path).must();
         assert_eq!(before, after, "{name} changed by a read-only check");
         let leaked: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
+            .must()
+            .map(|entry| entry.must().file_name())
             .filter(|name| name.to_string_lossy().starts_with(".tpmcp_ty_check_"))
             .collect();
         assert!(leaked.is_empty(), "notebook temp file leaked: {leaked:?}");
-        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).must();
     }
 }
 
@@ -361,13 +379,13 @@ fn ty_check_is_byte_exact_noop() {
 fn empty_and_invalid_syntax_are_clean() {
     let dir = temp_dir("ty-edge");
     let empty = dir.join("empty.py");
-    std::fs::write(&empty, "").unwrap();
-    assert_eq!(ty::check_path(&empty).unwrap().len(), 0);
+    std::fs::write(&empty, "").must();
+    assert_eq!(ty::check_path(&empty).must().len(), 0);
     let bad = dir.join("bad.py");
-    std::fs::write(&bad, "def f(:\n").unwrap();
+    std::fs::write(&bad, "def f(:\n").must();
     // invalid-syntax diagnostics, not a crash and not an Err.
-    assert!(!ty::check_path(&bad).unwrap().is_empty());
-    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(!ty::check_path(&bad).must().is_empty());
+    std::fs::remove_dir_all(&dir).must();
 }
 
 /// A non-Python path is a caller error, not a green "no issues found" —
@@ -376,12 +394,12 @@ fn empty_and_invalid_syntax_are_clean() {
 fn non_python_path_is_invalid_input() {
     let dir = temp_dir("ty-nonpy");
     let path = dir.join("notes.md");
-    std::fs::write(&path, "# not python\n").unwrap();
-    let error = ty::check_path(&path).unwrap_err();
+    std::fs::write(&path, "# not python\n").must();
+    let error = ty::check_path(&path).must_err();
     assert_eq!(error.kind(), "invalid_input");
     assert!(
         error.to_string().contains("not a Python file or notebook"),
         "{error}"
     );
-    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&dir).must();
 }

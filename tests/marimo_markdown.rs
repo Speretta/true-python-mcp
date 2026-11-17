@@ -3,13 +3,13 @@
 //! through the real marimo package. Core round-trip/mutation tests live in
 //! tests/marimo.rs, graph validation in tests/marimo_graph.rs.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
-mod common;
+use tpmcp_test_support::{
+    Must, fail, ground_truth_python, marimo_fixture, run_python, synthetic_marimo,
+};
 
-use common::{ground_truth_python, marimo_fixture, run_python, synthetic_marimo};
 use tpmcp::notebook::{Notebook, open};
 
-// Live marimo checks use the shared venv helper (tests/common/mod.rs):
+// Live marimo checks use the shared venv helper (tpmcp-test-support):
 // skips are announced on stderr, and TPMCP_REQUIRE_GROUND_TRUTH=1 turns a
 // missing venv into a hard failure.
 
@@ -41,9 +41,9 @@ for cell in nb.cells:
 #[test]
 fn markdown_edit_survives_real_marimo() {
     let src = marimo_fixture("emoji.py");
-    let mut notebook = open(&src).unwrap();
+    let mut notebook = open(&src).must();
     let new_text = "# Title\n\nNew **content** with :tada: and a blank line.\n";
-    notebook.set_source(0, new_text).unwrap();
+    notebook.set_source(0, new_text).must();
     let serialized = notebook.serialize();
 
     // The untouched markdown cell and the import cell are byte-identical.
@@ -54,10 +54,10 @@ fn markdown_edit_survives_real_marimo() {
         return;
     };
     let dir = std::env::temp_dir().join(format!("tpmcp-md-edit-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).must();
     let path = dir.join("emoji_edited.py");
-    std::fs::write(&path, &serialized).unwrap();
-    let report = run_python(&py, INSPECT, &[path.to_str().unwrap()]);
+    std::fs::write(&path, &serialized).must();
+    let report = run_python(&py, INSPECT, &[path.to_str().must()]);
     assert!(report.contains("status valid"), "{report}");
     // marimo re-extracts exactly what we set (trailing newline is stripped).
     let debug = format!("{:?}", new_text.trim_end());
@@ -73,9 +73,9 @@ fn markdown_rewrap_matches_marimo_serializer() {
         return;
     };
     let src = marimo_fixture("emoji.py");
-    let mut notebook = open(&src).unwrap();
+    let mut notebook = open(&src).must();
     let new_text = "Edited **markdown** with \"quotes\" and `code`.";
-    notebook.set_source(0, new_text).unwrap();
+    notebook.set_source(0, new_text).must();
     let serialized = notebook.serialize();
 
     // Ground truth: regenerate cell 0's block through marimo's serializer.
@@ -101,13 +101,13 @@ header = "\n".join(lines[:cut]) + "\n"
 sys.stdout.write(header + textwrap.indent(body, "    ") + "\n    return")
 "#;
     let dir = std::env::temp_dir().join(format!("tpmcp-md-regen-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).must();
     let path = dir.join("emoji_src.py");
-    std::fs::write(&path, &src).unwrap();
-    let expected_block = run_python(&py, REGEN, &[path.to_str().unwrap(), new_text]);
+    std::fs::write(&path, &src).must();
+    let expected_block = run_python(&py, REGEN, &[path.to_str().must(), new_text]);
 
-    let start = serialized.find("@app.cell").unwrap();
-    let end = start + serialized[start..].find("\n\n\n").unwrap();
+    let start = serialized.find("@app.cell").must();
+    let end = start + serialized[start..].find("\n\n\n").must();
     let ours = serialized[start..end].to_string();
     assert_eq!(ours, expected_block);
 }
@@ -117,11 +117,11 @@ sys.stdout.write(header + textwrap.indent(body, "    ") + "\n    return")
 #[test]
 fn set_type_converts_between_code_and_markdown() {
     let src = marimo_fixture("emoji.py");
-    let mut notebook = open(&src).unwrap();
+    let mut notebook = open(&src).must();
 
     // markdown -> code: the markdown text becomes the source, hide_code and
     // the wrapper go away.
-    notebook.set_type(0, "code").unwrap();
+    notebook.set_type(0, "code").must();
     assert!(notebook.cells()[0].is_code());
     let serialized = notebook.serialize();
     assert!(!serialized.contains("hide_code"), "{serialized}");
@@ -129,9 +129,9 @@ fn set_type_converts_between_code_and_markdown() {
 
     // code -> markdown: the source becomes the markdown content, wrapped in
     // mo.md(r"""...""") with hide_code and a bare return.
-    let mut notebook = open(&src).unwrap();
-    notebook.set_source(2, "## Converted\n\nfrom code").unwrap();
-    notebook.set_type(2, "markdown").unwrap();
+    let mut notebook = open(&src).must();
+    notebook.set_source(2, "## Converted\n\nfrom code").must();
+    notebook.set_type(2, "markdown").must();
     assert_eq!(notebook.cells()[2].cell_type, "markdown");
     let serialized = notebook.serialize();
     assert!(
@@ -149,10 +149,10 @@ fn set_type_converts_between_code_and_markdown() {
         return;
     };
     let dir = std::env::temp_dir().join(format!("tpmcp-md-type-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).must();
     let path = dir.join("converted.py");
-    std::fs::write(&path, &serialized).unwrap();
-    let report = run_python(&py, INSPECT, &[path.to_str().unwrap()]);
+    std::fs::write(&path, &serialized).must();
+    let report = run_python(&py, INSPECT, &[path.to_str().must()]);
     assert!(report.contains("status valid"), "{report}");
     assert!(report.contains("'## Converted\\n\\nfrom code'"), "{report}");
 }
@@ -162,8 +162,8 @@ fn set_type_converts_between_code_and_markdown() {
 #[test]
 fn insert_markdown_cell() {
     // emoji.py has no setup cell -> def _(mo)
-    let mut notebook = open(&marimo_fixture("emoji.py")).unwrap();
-    notebook.insert(1, "markdown", "Inserted **cell**").unwrap();
+    let mut notebook = open(&marimo_fixture("emoji.py")).must();
+    notebook.insert(1, "markdown", "Inserted **cell**").must();
     let serialized = notebook.serialize();
     assert!(
         serialized.contains("@app.cell(hide_code=True)\ndef _(mo):"),
@@ -172,10 +172,8 @@ fn insert_markdown_cell() {
     assert_eq!(notebook.cells()[1].cell_type, "markdown");
 
     // toplevel.py's setup cell defines mo -> def _()
-    let mut notebook = open(&marimo_fixture("toplevel.py")).unwrap();
-    notebook
-        .insert(1, "markdown", "# Setup provides mo")
-        .unwrap();
+    let mut notebook = open(&marimo_fixture("toplevel.py")).must();
+    notebook.insert(1, "markdown", "# Setup provides mo").must();
     let out2 = notebook.serialize();
     assert!(
         out2.contains("@app.cell(hide_code=True)\ndef _():\n    mo.md(r\"\"\""),
@@ -186,11 +184,11 @@ fn insert_markdown_cell() {
         return;
     };
     let dir = std::env::temp_dir().join(format!("tpmcp-md-ins-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).must();
     for (name, content) in [("a.py", &serialized), ("b.py", &out2)] {
         let path = dir.join(name);
-        std::fs::write(&path, content).unwrap();
-        let report = run_python(&py, INSPECT, &[path.to_str().unwrap()]);
+        std::fs::write(&path, content).must();
+        let report = run_python(&py, INSPECT, &[path.to_str().must()]);
         assert!(report.contains("status valid"), "{name}: {report}");
         assert!(report.contains("| md |"), "{name}: {report}");
     }
@@ -225,7 +223,7 @@ fn markdown_detection_matrix() {
     ];
     for (label, body, expected) in cases {
         let src = synthetic_marimo(&[body]);
-        let notebook = open(&src).unwrap_or_else(|error| panic!("{label}: {error}"));
+        let notebook = open(&src).unwrap_or_else(|error| fail(format!("{label}: {error}")));
         match expected {
             Some(text) => {
                 assert_eq!(notebook.cells()[0].cell_type, "markdown", "{label}");
@@ -241,9 +239,9 @@ fn markdown_detection_matrix() {
 #[test]
 fn markdown_edit_keeps_comments_and_tag() {
     let src = synthetic_marimo(&["# a note\nmo.md('''content''')"]);
-    let mut notebook = open(&src).unwrap();
+    let mut notebook = open(&src).must();
     assert_eq!(notebook.cells()[0].cell_type, "markdown");
-    notebook.set_source(0, "edited").unwrap();
+    notebook.set_source(0, "edited").must();
     let serialized = notebook.serialize();
     assert!(serialized.contains("    # a note\n"), "{serialized}");
     // marimo always rewrites with """ quotes, keeping the tag ('' -> none).
@@ -254,8 +252,8 @@ fn markdown_edit_keeps_comments_and_tag() {
 
     // An r-tagged cell keeps its r prefix.
     let src = synthetic_marimo(&["mo.md(r\"\"\"raw \\text\"\"\")"]);
-    let mut notebook = open(&src).unwrap();
-    notebook.set_source(0, "new \\text").unwrap();
+    let mut notebook = open(&src).must();
+    notebook.set_source(0, "new \\text").must();
     let serialized = notebook.serialize();
     assert!(
         serialized.contains("mo.md(r\"\"\"\n    new \\text\n    \"\"\")"),
@@ -266,10 +264,10 @@ fn markdown_edit_keeps_comments_and_tag() {
         return;
     };
     let dir = std::env::temp_dir().join(format!("tpmcp-md-tag-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).must();
     let path = dir.join("tagged.py");
-    std::fs::write(&path, &serialized).unwrap();
-    let report = run_python(&py, INSPECT, &[path.to_str().unwrap()]);
+    std::fs::write(&path, &serialized).must();
+    let report = run_python(&py, INSPECT, &[path.to_str().must()]);
     assert!(report.contains("status valid"), "{report}");
     assert!(report.contains(r"'new \\text'"), "{report}");
 }

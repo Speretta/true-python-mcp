@@ -2,19 +2,18 @@
 //! against the real nbformat validator) and notebook-level finding shapes.
 //! marimo graph findings live in tests/marimo.rs.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
-mod common;
+use tpmcp_test_support::{Must, fail, ground_truth_python, run_python};
 
-use common::{ground_truth_python, run_python};
 use tpmcp::notebook::{Notebook, Severity, open};
 
 fn read(path: &str) -> String {
-    std::fs::read_to_string(path).unwrap_or_else(|error| panic!("cannot read {path}: {error}"))
+    std::fs::read_to_string(path)
+        .unwrap_or_else(|error| fail(format!("cannot read {path}: {error}")))
 }
 
 fn codes(content: &str) -> Vec<(Severity, Option<usize>, String)> {
     open(content)
-        .unwrap()
+        .must()
         .check()
         .into_iter()
         .map(|finding| (finding.severity, finding.cell, finding.code))
@@ -120,19 +119,19 @@ except nbformat.ValidationError:
     print("invalid")
 "#;
     let dir = std::env::temp_dir().join(format!("tpmcp-validate-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&dir).must();
     let mut names = vec!["schema_issues.ipynb".to_string()];
     names.extend(
         std::fs::read_dir("tests/data")
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().to_string())
+            .must()
+            .map(|entry| entry.must().file_name().to_string_lossy().to_string())
             .filter(|name| name.ends_with(".ipynb") && name != "schema_issues.ipynb"),
     );
     for name in names {
         let source = std::path::Path::new("tests/data").join(&name);
         let path = dir.join(&name);
-        std::fs::copy(&source, &path).unwrap();
-        let verdict = run_python(&py, VALIDATE, &[path.to_str().unwrap()]);
+        std::fs::copy(&source, &path).must();
+        let verdict = run_python(&py, VALIDATE, &[path.to_str().must()]);
         let has_errors = codes(&read(&format!("tests/data/{name}")))
             .iter()
             .any(|(severity, _, _)| *severity == Severity::Error);

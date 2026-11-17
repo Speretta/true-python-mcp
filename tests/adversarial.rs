@@ -14,7 +14,7 @@
 //! the nightly 65536-case run, and every discovery is persisted as a seed
 //! that then replays deterministically everywhere.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
+use tpmcp_test_support::{Must, fail};
 
 use tpmcp::notebook::{AnyNotebook, Notebook, open};
 
@@ -187,11 +187,17 @@ fn positions(count: usize) -> Vec<usize> {
 fn matrix_untouched_cells_survive_degenerate_edits() {
     let mut cases = 0;
     for path in FIXTURES {
-        let text = std::fs::read_to_string(path).unwrap();
+        let text = std::fs::read_to_string(path).must();
 
         // Open-only stability on the pristine fixture.
-        run_stable(&text).unwrap_or_else(|e| panic!("{path}: {e}"));
+        run_stable(&text).unwrap_or_else(|e| fail(format!("{path}: {e}")));
         cases += 1;
+
+        // The F6 fixture is stability-only (documented divergence): skip it
+        // before the edit loops, so the comment describes what runs.
+        if *path == F6_FIXTURE {
+            continue;
+        }
 
         // Edits on the pristine fixture at first/middle/last cells.
         for body in BODIES {
@@ -200,15 +206,9 @@ fn matrix_untouched_cells_survive_degenerate_edits() {
                 _ => 0,
             }) {
                 run_edit(&text, index, body)
-                    .unwrap_or_else(|e| panic!("{path} (edit {index} {body:?}): {e}"));
+                    .unwrap_or_else(|e| fail(format!("{path} (edit {index} {body:?}): {e}")));
                 cases += 1;
             }
-        }
-
-        // The F6 fixture is stability-only (documented divergence); its
-        // untouched-cell invariant is deliberately not asserted.
-        if *path == F6_FIXTURE {
-            continue;
         }
 
         // Each deterministic mutation × edit, first/middle/last.
@@ -216,15 +216,16 @@ fn matrix_untouched_cells_survive_degenerate_edits() {
             let Some(mutated) = mutate(&text, *mutation) else {
                 continue; // shape absent in this fixture
             };
-            run_stable(&mutated).unwrap_or_else(|e| panic!("{path} (mutation): {e}"));
+            run_stable(&mutated).unwrap_or_else(|e| fail(format!("{path} (mutation): {e}")));
             cases += 1;
             for body in BODIES {
                 for index in positions(match open(&mutated) {
                     Ok(AnyNotebook::Marimo(nb)) => nb.cells().len(),
                     _ => 0,
                 }) {
-                    run_edit(&mutated, index, body)
-                        .unwrap_or_else(|e| panic!("{path} (mutation {index} {body:?}): {e}"));
+                    run_edit(&mutated, index, body).unwrap_or_else(|e| {
+                        fail(format!("{path} (mutation {index} {body:?}): {e}"))
+                    });
                     cases += 1;
                 }
             }

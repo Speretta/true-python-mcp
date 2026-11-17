@@ -5,7 +5,7 @@
 //! revision, and return the new revision: same conflict-safety contract as
 //! the cell tools.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
@@ -15,11 +15,13 @@ use serde_json::json;
 
 use crate::error::Error;
 use crate::fs;
-use crate::notebook::{Finding, Notebook, Severity};
-use crate::render::{self, Format};
-use crate::ruff::{self, CheckOutcome, FormatWrite, SafeFixes};
+use crate::notebook::{Notebook, Severity};
+use crate::render::Format;
+use crate::ruff::{self, FormatWrite, SafeFixes};
 use crate::server::Tpmcp;
-use crate::tools::{blocking, read_notebook, respond};
+use crate::tools::blocking;
+use crate::tools::cell::CellRef;
+use crate::tools::{read_notebook, respond};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct RuffCheckArgs {
@@ -28,10 +30,10 @@ pub struct RuffCheckArgs {
     /// Apply safe automatic fixes in place. Requires `revision`.
     #[serde(default)]
     pub fix: bool,
-    /// Current file revision; required when fix=true.
+    /// Current revision; required when fix=true.
     #[serde(default)]
     pub revision: Option<String>,
-    /// Result format, "markdown" (default) or "json".
+    /// "markdown" (default) or "json".
     #[serde(default)]
     pub format: Format,
 }
@@ -44,10 +46,15 @@ pub struct RuffFormatArgs {
     /// (default) the file is formatted in place and `revision` is required.
     #[serde(default)]
     pub check: bool,
-    /// Current file revision; required unless check=true.
+    /// Current revision; required unless check=true.
     #[serde(default)]
     pub revision: Option<String>,
-    /// Result format, "markdown" (default) or "json".
+    /// Format only these Jupyter cells (0-based index or Jupyter id). Only code
+    /// cells are formatted; a selected markdown/raw cell is skipped and
+    /// reported. Not valid for .py files or marimo.
+    #[serde(default)]
+    pub cells: Option<Vec<CellRef>>,
+    /// "markdown" (default) or "json".
     #[serde(default)]
     pub format: Format,
 }
@@ -56,7 +63,7 @@ pub struct RuffFormatArgs {
 pub struct NotebookCheckArgs {
     /// Path to the notebook (.ipynb or marimo .py).
     pub path: PathBuf,
-    /// Result format, "markdown" (default) or "json".
+    /// "markdown" (default) or "json".
     #[serde(default)]
     pub format: Format,
 }
@@ -65,12 +72,11 @@ pub struct NotebookCheckArgs {
 impl Tpmcp {
     #[tool(
         title = "Ruff Check",
-        description = "Lint a Python file or Jupyter notebook with ruff (uses the nearest \
-                       project ruff/pyproject config, falling back to the global user config). \
-                       Notebook diagnostics carry a 0-based `cell` index and a cell-relative \
-                       line, so they map directly onto the cell tools. Responses report the \
-                       current revision; set fix=true with that revision to apply safe fixes in \
-                       place.",
+        description = "Lint a .py/.pyi file or .ipynb notebook with ruff (nearest project \
+                       ruff/pyproject config, then the global user config). Notebook \
+                       diagnostics carry a 0-based cell index and a cell-relative line. \
+                       Responses report the revision; pass fix=true with it to apply safe \
+                       fixes in place. Example: {\"path\": \"main.py\"}.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -92,7 +98,13 @@ impl Tpmcp {
                     // the exact same bytes, strictly tighter than verify-then-
                     // reread, since the file cannot change between the two reads.
                     let snapshot = fs::read_verified(&args.path, &revision)?;
-                    ruff::check(&args.path, SafeFixes::Apply, snapshot)
+                    let current = snapshot.revision.clone();
+                    let mut outcome = ruff::check(&args.path, SafeFixes::Apply, snapshot)?;
+                    // A mutating call always reports a revision to chain on,
+                    // even when the safe fixes changed nothing: the caller
+                    // sent one and needs the one that is current now.
+                    outcome.new_revision.get_or_insert(current);
+                    Ok(outcome)
                 })?
             } else {
                 // Single read: lint these bytes and report their revision, so a
@@ -114,12 +126,16 @@ impl Tpmcp {
 
     #[tool(
         title = "Ruff Format",
-        description = "Format a Python file or Jupyter notebook with ruff format. Formats in \
-                       place by default (requires `revision`, returns the new revision); pass \
-                       check=true for a dry run that returns a diff without writing. Every \
-                       response reports the revision to use next, so a dry run can chain into \
-                       the in-place call. Notebook formatting is byte-exact: only reformatted \
-                       cells change.",
+        description = "Format a .py/.pyi file or .ipynb notebook with ruff. Formats in place by \
+                       default (requires revision, returns the new revision); check=true \
+                       returns a diff without writing. Notebook formatting changes only the \
+                       reformatted cells: a canonical layout stays byte-identical outside \
+                       them, and a non-canonical layout normalizes once on the first write. \
+                       Pass cells (0-based index or Jupyter id) to format selected code cells \
+                       in isolation through the notebook serializer, so each passes ruff format \
+                       --check as its own file; a selected markdown or raw cell is skipped and \
+                       reported in skipped_non_code_cells. Example: {\"path\": \"main.py\", \
+                       \"check\": true}.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -132,6 +148,15 @@ impl Tpmcp {
         Parameters(args): Parameters<RuffFormatArgs>,
     ) -> Result<CallToolResult, Error> {
         blocking(move || {
+            if let Some(cells) = args.cells {
+                return format_selected_cells(
+                    &args.path,
+                    &cells,
+                    args.check,
+                    args.revision.as_deref(),
+                    args.format,
+                );
+            }
             // Single read (CPU-F2): read the file once, format those bytes, and
             // report the revision of that same snapshot for read-only outcomes.
             let (outcome, current_revision) = if args.check {
@@ -169,16 +194,14 @@ impl Tpmcp {
 
     #[tool(
         title = "Check Notebook",
-        description = "Validate a notebook without modifying it. Jupyter: nbformat schema \
-                       subset (cell types, ids, metadata, outputs, execution_count) plus git \
-                       conflict markers. marimo: reactive-graph semantics (multiple \
-                       definitions, dependency cycles, setup-cell root, syntax errors), a \
-                       markdown cell referencing `mo` with no definition of it, and stale \
-                       return/signature drift that marimo would regenerate. Returns \
-                       findings with severity error/warning/info; no findings means the \
-                       notebook is clean. Use after edits or merges before trusting a file. To \
-                       get findings alongside the notebook content in one call, use \
-                       notebook_read with its diagnostics parameter.",
+        description = "Validate a notebook without writing. Jupyter: nbformat schema subset \
+                       (cell types, ids, metadata, outputs, execution_count) plus git conflict \
+                       markers. marimo: reactive-graph semantics (multiple definitions, cycles, \
+                       setup-cell root, syntax errors), a markdown cell referencing mo with no \
+                       definition, and stale return/signature drift. Returns findings with \
+                       severity error/warning/info; no findings means the notebook is clean. \
+                       Use it after edits or merges before trusting a file, or notebook_read \
+                       diagnostics to get content and findings in one call.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -214,144 +237,10 @@ impl Tpmcp {
     }
 }
 
-// ---- rendering ----
+mod cell_format;
+mod report;
 
-fn check_markdown(path: &Path, outcome: &CheckOutcome) -> String {
-    let fixable = outcome.fixable_count();
-    let mut out = String::new();
-    out.push_str(&format!("ruff check: {}\n", path.display()));
-    if outcome.changed {
-        out.push_str(&format!(
-            "applied automatic fixes · revision: {}\n",
-            outcome.new_revision.as_deref().unwrap_or("?")
-        ));
-    } else if let Some(revision) = &outcome.new_revision {
-        out.push_str(&format!("revision: {revision}\n"));
-    }
-    if outcome.diagnostics.is_empty() {
-        out.push_str("no issues found\n");
-        return out;
-    }
-    out.push_str(&format!(
-        "{} diagnostic(s), {fixable} fixable\n",
-        outcome.diagnostics.len()
-    ));
-    for diagnostic in &outcome.diagnostics {
-        out.push_str(&format!("\n{}", render::diagnostic_line(diagnostic)));
-    }
-    out.push('\n');
-    out
-}
+use report::count;
 
-fn check_json(path: &Path, outcome: &CheckOutcome) -> serde_json::Value {
-    let fixable = outcome.fixable_count();
-    json!({
-        "path": path.display().to_string(),
-        "changed": outcome.changed,
-        "revision": outcome.new_revision,
-        "diagnostic_count": outcome.diagnostics.len(),
-        "fixable_count": fixable,
-        "diagnostics": outcome.diagnostics,
-    })
-}
-
-fn format_markdown(
-    path: &Path,
-    outcome: &ruff::FormatOutcome,
-    current_revision: Option<&str>,
-) -> String {
-    match outcome {
-        ruff::FormatOutcome::Unchanged => {
-            let mut out = format!("ruff format: {}\nalready formatted\n", path.display());
-            if let Some(revision) = current_revision {
-                out.push_str(&format!("revision: {revision}\n"));
-            }
-            out
-        }
-        ruff::FormatOutcome::Written { new_revision } => format!(
-            "ruff format: {}\nformatted · revision: {new_revision}\n",
-            path.display()
-        ),
-        ruff::FormatOutcome::WouldReformat { diff } => {
-            let mut out = format!(
-                "ruff format (dry run): {}\nwould reformat\n",
-                path.display()
-            );
-            if let Some(revision) = current_revision {
-                out.push_str(&format!("revision: {revision}\n"));
-            }
-            if let Some(diff) = diff {
-                out.push_str(&format!("\n```diff\n{diff}```\n"));
-            }
-            out
-        }
-    }
-}
-
-fn format_json(
-    path: &Path,
-    outcome: &ruff::FormatOutcome,
-    current_revision: Option<&str>,
-) -> serde_json::Value {
-    let (status, revision, diff) = match outcome {
-        ruff::FormatOutcome::Unchanged => ("unchanged", current_revision, None),
-        ruff::FormatOutcome::Written { new_revision } => {
-            ("formatted", Some(new_revision.as_str()), None)
-        }
-        ruff::FormatOutcome::WouldReformat { diff } => {
-            ("would_reformat", current_revision, diff.as_deref())
-        }
-    };
-    json!({
-        "path": path.display().to_string(),
-        "status": status,
-        "revision": revision,
-        "diff": diff,
-    })
-}
-
-fn count(findings: &[Finding], severity: Severity) -> usize {
-    findings
-        .iter()
-        .filter(|finding| finding.severity == severity)
-        .count()
-}
-
-fn notebook_check_markdown(
-    path: &Path,
-    label: &str,
-    revision: &str,
-    findings: &[Finding],
-) -> String {
-    let mut out = format!(
-        "notebook_check: {}\nformat: {label} · revision: {revision}\n",
-        path.display()
-    );
-    if findings.is_empty() {
-        out.push_str("no findings: the notebook passes this check\n");
-        return out;
-    }
-    out.push_str(&format!(
-        "{} finding(s): {} error(s), {} warning(s), {} info\n",
-        findings.len(),
-        count(findings, Severity::Error),
-        count(findings, Severity::Warning),
-        count(findings, Severity::Info),
-    ));
-    for finding in findings {
-        let severity = match finding.severity {
-            Severity::Error => "error",
-            Severity::Warning => "warning",
-            Severity::Info => "info",
-        };
-        let cell = finding
-            .cell
-            .map_or(String::new(), |cell| format!(" cell {cell}"));
-        out.push_str(&format!(
-            "\n- {severity}{cell} `{}`: {}",
-            finding.code, finding.message
-        ));
-    }
-    out.push('\n');
-    out
-}
+use cell_format::format_selected_cells;
+use report::{check_json, check_markdown, format_json, format_markdown, notebook_check_markdown};

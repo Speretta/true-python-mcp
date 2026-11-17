@@ -140,8 +140,8 @@ when done: `git push && git push --tags`.
 
 ## Upgrading the ruff train
 
-All ten ruff crates are exact-pinned to one ruff release and move together
-in a single commit: `ruff_linter = 0.X.Y` plus nine support crates at
+All eleven ruff crates are exact-pinned to one ruff release and move together
+in a single commit: `ruff_linter = 0.X.Y` plus ten support crates at
 `= 0.0.Z` (ruff ships this train weekly). The upgrade is manual and
 deliberate; the pre-push `cargo outdated` gate ignores `ruff_*`/`ty_*` for
 exactly this reason.
@@ -160,8 +160,8 @@ exactly this reason.
    against the real CLI, so install the matching one
    (`uv tool install ruff==0.X.Y`) whenever you need to compare behavior
    by hand. For `ty`, install the matching binary (`uv tool install
-   ty==0.0.18`) to re-verify by hand; the ty oracle is pinned to the
-   crate-matching 0.0.18, never latest (the PyPI `ty` decoupled from the
+   ty==0.0.19`) to re-verify by hand; the ty oracle is pinned to the
+   crate-matching 0.0.19, never latest (the PyPI `ty` decoupled from the
    `ty_*` crates).
 4. Record the release binary size delta in the commit message; the fat-LTO
    x86_64 baseline is 17,711,816 bytes (measured 2026-10-18).
@@ -173,7 +173,7 @@ packages. They need a venv:
 
 ```sh
 uv venv /tmp/opencode/nbenv
-uv pip install --python /tmp/opencode/nbenv/bin/python nbformat marimo ty==0.0.18
+uv pip install --python /tmp/opencode/nbenv/bin/python nbformat marimo ty==0.0.19
 ```
 
 - Missing venv: those tests print a note and skip.
@@ -194,7 +194,7 @@ uv pip install --python /tmp/opencode/nbenv/bin/python nbformat marimo ty==0.0.1
 
 - `tests/data/*.ipynb`: hand-made Jupyter fixtures.
 - `tests/data/ty/`: hand-written, stdlib-only fixtures for the `ty` oracle
-  (codes+positions captured from `ty 0.0.18`, `--python-version 3.11`).
+  (codes+positions verified against `ty 0.0.19`, `--python-version 3.11`).
 - `tests/data/marimo/tutorials/`: files copied verbatim from the marimo
   project (Apache-2.0, see the `NOTICE` there). Do not edit them; add new
   files instead.

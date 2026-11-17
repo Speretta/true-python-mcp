@@ -11,7 +11,7 @@
 //! (see `src/notebook/marimo/indent.rs`), so assertions below compare a cell's
 //! source against its own pre-edit source rather than against LF literals.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
+use tpmcp_test_support::{Must, fail};
 
 use tpmcp::notebook::{AnyNotebook, MarimoNotebook, Notebook, open};
 
@@ -38,8 +38,8 @@ fn sources(notebook: &MarimoNotebook) -> Vec<String> {
 /// parse splits at it because Python's lexer ends lines at `\r`.
 #[test]
 fn cr_hidden_boundary_is_a_cell_boundary() {
-    let AnyNotebook::Marimo(notebook) = open(CR_HIDDEN_BOUNDARY).unwrap() else {
-        panic!("the nightly seed must open as marimo");
+    let AnyNotebook::Marimo(notebook) = open(CR_HIDDEN_BOUNDARY).must() else {
+        fail("the nightly seed must open as marimo");
     };
     let sources = sources(&notebook);
     assert_eq!(sources.len(), 3, "the cell behind the bare CR is a cell");
@@ -51,15 +51,17 @@ fn cr_hidden_boundary_is_a_cell_boundary() {
 /// before).
 #[test]
 fn editing_next_to_a_cr_hidden_boundary_spares_the_neighbor() {
-    let AnyNotebook::Marimo(mut notebook) = open(CR_HIDDEN_BOUNDARY).unwrap() else {
-        panic!("the nightly seed must open as marimo");
+    let AnyNotebook::Marimo(mut notebook) = open(CR_HIDDEN_BOUNDARY).must() else {
+        fail("the nightly seed must open as marimo");
     };
     let before = sources(&notebook);
     assert_eq!(before.len(), 3);
-    notebook.set_source(1, " ").unwrap();
+    notebook.set_source(1, " ").must();
     let out = notebook.serialize();
-    let AnyNotebook::Marimo(reopened) = open(&out).unwrap() else {
-        panic!("an edited marimo file must still parse as marimo:\n{out}");
+    let AnyNotebook::Marimo(reopened) = open(&out).must() else {
+        fail(format!(
+            "an edited marimo file must still parse as marimo:\n{out}"
+        ));
     };
     let after = sources(&reopened);
     assert_eq!(after.len(), 3, "cell count must survive an edit:\n{out}");
@@ -78,8 +80,8 @@ fn editing_next_to_a_cr_hidden_boundary_spares_the_neighbor() {
 fn every_line_ending_roundtrips_byte_exact() {
     for eol in ["\n", "\r\n", "\r"] {
         let text = two_cell_file(eol);
-        let AnyNotebook::Marimo(notebook) = open(&text).unwrap() else {
-            panic!("{eol:?}: must open as marimo");
+        let AnyNotebook::Marimo(notebook) = open(&text).must() else {
+            fail(format!("{eol:?}: must open as marimo"));
         };
         assert_eq!(notebook.cells().len(), 2, "{eol:?}");
         assert_eq!(notebook.serialize(), text, "{eol:?}");
@@ -92,14 +94,16 @@ fn every_line_ending_roundtrips_byte_exact() {
 fn every_line_ending_survives_an_edit() {
     for eol in ["\n", "\r\n", "\r"] {
         let text = two_cell_file(eol);
-        let AnyNotebook::Marimo(mut notebook) = open(&text).unwrap() else {
-            panic!("{eol:?}: must open as marimo");
+        let AnyNotebook::Marimo(mut notebook) = open(&text).must() else {
+            fail(format!("{eol:?}: must open as marimo"));
         };
         let before = sources(&notebook);
-        notebook.set_source(0, "x = 2").unwrap();
+        notebook.set_source(0, "x = 2").must();
         let out = notebook.serialize();
-        let AnyNotebook::Marimo(reopened) = open(&out).unwrap() else {
-            panic!("{eol:?}: an edited marimo file must still parse as marimo:\n{out}");
+        let AnyNotebook::Marimo(reopened) = open(&out).must() else {
+            fail(format!(
+                "{eol:?}: an edited marimo file must still parse as marimo:\n{out}"
+            ));
         };
         let after = sources(&reopened);
         assert_eq!(after.len(), 2, "{eol:?}:\n{out}");
@@ -118,8 +122,8 @@ fn the_scanner_splits_at_a_cr_hidden_boundary() {
     // The first cell's def is syntactically broken, so the whole-file parse
     // fails and the line scanner runs.
     let text = "import marimo\n\n__generated_with = \"0.25.1\"\napp = marimo.App()\n\n\n@app.cell\ndef _(:\n    x = 1\r@app.cell\ndef _(y):\n    z = y + 1\n    return (z,)\n\n\nif __name__ == \"__main__\":\n    app.run()\n";
-    let AnyNotebook::Marimo(notebook) = open(text).unwrap() else {
-        panic!("the scanner must open broken files as marimo");
+    let AnyNotebook::Marimo(notebook) = open(text).must() else {
+        fail("the scanner must open broken files as marimo");
     };
     let before = sources(&notebook);
     assert_eq!(
@@ -139,18 +143,20 @@ fn the_scanner_splits_at_a_cr_hidden_boundary() {
 fn a_blank_edit_writes_maroimos_return_line() {
     // The captured cell has no trailing `return`.
     let text = "import marimo\n\n__generated_with = \"0.25.1\"\napp = marimo.App()\n\n\n@app.cell\ndef _():\n    x = 1\n\n\nif __name__ == \"__main__\":\n    app.run()\n";
-    let AnyNotebook::Marimo(mut notebook) = open(text).unwrap() else {
-        panic!("must open as marimo");
+    let AnyNotebook::Marimo(mut notebook) = open(text).must() else {
+        fail("must open as marimo");
     };
     assert_eq!(notebook.cells().len(), 1);
-    notebook.set_source(0, " ").unwrap();
+    notebook.set_source(0, " ").must();
     let out = notebook.serialize();
     assert!(
         out.lines().any(|line| line.trim() == "return"),
         "the edited block must carry marimo's bare return line:\n{out}"
     );
-    let AnyNotebook::Marimo(reopened) = open(&out).unwrap() else {
-        panic!("an edited marimo file must still parse as marimo:\n{out}");
+    let AnyNotebook::Marimo(reopened) = open(&out).must() else {
+        fail(format!(
+            "an edited marimo file must still parse as marimo:\n{out}"
+        ));
     };
     let after = sources(&reopened);
     assert_eq!(after.len(), 1, "{out}");
@@ -170,13 +176,15 @@ fn a_blank_edit_writes_maroimos_return_line() {
 #[test]
 fn a_statementless_setup_edit_writes_pass() {
     let text = "import marimo\n\n__generated_with = \"0.25.1\"\napp = marimo.App()\n\n\nwith app.setup:\n    x = 1\n\n\nif __name__ == \"__main__\":\n    app.run()\n";
-    let AnyNotebook::Marimo(mut notebook) = open(text).unwrap() else {
-        panic!("must open as marimo");
+    let AnyNotebook::Marimo(mut notebook) = open(text).must() else {
+        fail("must open as marimo");
     };
-    notebook.set_source(0, "").unwrap();
+    notebook.set_source(0, "").must();
     let out = notebook.serialize();
-    let AnyNotebook::Marimo(reopened) = open(&out).unwrap() else {
-        panic!("an edited marimo file must still parse as marimo:\n{out}");
+    let AnyNotebook::Marimo(reopened) = open(&out).must() else {
+        fail(format!(
+            "an edited marimo file must still parse as marimo:\n{out}"
+        ));
     };
     let after = sources(&reopened);
     assert_eq!(after.len(), 1, "{out}");

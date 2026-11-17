@@ -46,20 +46,18 @@ pub struct PyWriteArgs {
     /// Full new file content; mutually exclusive with from_path.
     #[serde(default)]
     pub content: Option<String>,
-    /// Read the full new content from this file instead (the stream path for
-    /// huge payloads); mutually exclusive with content.
+    /// Read the full new content from this file instead; mutually exclusive with content.
     #[serde(default)]
     pub from_path: Option<PathBuf>,
-    /// Current revision to overwrite an existing file; omit to create a new
-    /// file (fails if it already exists).
+    /// Current revision to overwrite; omit to create (fails if it exists).
     #[serde(default)]
     pub revision: Option<String>,
-    /// Result format, "markdown" (default) or "json".
+    /// "markdown" (default) or "json".
     #[serde(default)]
     pub format: Format,
 }
 
-/// Shared by [`Tpmcp::file_copy`] and [`Tpmcp::file_move`]: identical inputs,
+/// Shared by `file_copy` and `file_move`: identical inputs,
 /// two completion semantics (`cp` keeps the source, `mv` removes it).
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct FileTransferArgs {
@@ -67,12 +65,10 @@ pub struct FileTransferArgs {
     pub source: PathBuf,
     /// Destination path to write the bytes to.
     pub dest: PathBuf,
-    /// Current revision of `dest` (from py_read or a previous mutation) to
-    /// refuse overwriting anything else; omit to overwrite unconditionally,
-    /// the `cp` semantics of a copy primitive.
+    /// Current revision of `dest`; omit to overwrite unconditionally.
     #[serde(default)]
     pub revision: Option<String>,
-    /// Result format, "markdown" (default) or "json".
+    /// "markdown" (default) or "json".
     #[serde(default)]
     pub format: Format,
 }
@@ -82,15 +78,16 @@ pub struct PyEditArgs {
     /// Path to the file.
     pub path: PathBuf,
     /// Exact text to find; must be unique unless replace_all is set.
+    #[schemars(length(min = 1))]
     pub old_string: String,
     /// Replacement text.
     pub new_string: String,
     /// Replace every occurrence instead of requiring uniqueness.
     #[serde(default)]
     pub replace_all: bool,
-    /// Current file revision (from py_read or a previous mutation).
+    /// Current revision.
     pub revision: String,
-    /// Result format, "markdown" (default) or "json".
+    /// "markdown" (default) or "json".
     #[serde(default)]
     pub format: Format,
 }
@@ -99,12 +96,10 @@ pub struct PyEditArgs {
 pub struct FileDeleteArgs {
     /// Path of the file to delete.
     pub path: PathBuf,
-    /// Current revision of the file (from py_read or a previous mutation) to
-    /// refuse deleting anything but that exact file; omit to delete
-    /// unconditionally, the `rm` semantics of a delete primitive.
+    /// Current revision of the file; omit to delete unconditionally.
     #[serde(default)]
     pub revision: Option<String>,
-    /// Result format, "markdown" (default) or "json".
+    /// "markdown" (default) or "json".
     #[serde(default)]
     pub format: Format,
 }
@@ -151,11 +146,11 @@ impl Tpmcp {
 
     #[tool(
         title = "Write Python File",
-        description = "Write a Python/text file. Omit `revision` to create a new file (fails if \
-                       it exists); pass the current `revision` to overwrite. Provide the content \
-                       inline, or via `from_path` to stream a large payload from disk without \
-                       round-tripping it through your context. Returns the new revision. \
-                       Prefer the host's native write tool when available.",
+        description = "Write a Python/text file. Omit revision to create a new file (fails if it \
+                       exists); pass the current revision to overwrite. Provide content inline \
+                       or via from_path to stream a large payload from disk. Returns the new \
+                       revision. Prefer the host's native write tool. Example: {\"path\": \
+                       \"main.py\", \"content\": \"print(1)\\n\"}.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -211,10 +206,11 @@ impl Tpmcp {
     #[tool(
         title = "Edit Python File",
         description = "Edit a Python/text file: replace an exact old_string with new_string \
-                       (like an editor's edit tool). old_string must be unique unless \
-                       replace_all is set. Requires the current revision; returns a unified \
-                       diff and the new revision. Prefer the host's native edit tool when \
-                       available.",
+                       (like an editor's edit tool). old_string must be non-empty and unique \
+                       unless replace_all is set. Requires the current revision; returns a \
+                       unified diff and the new revision. Prefer the host's native edit tool. \
+                       Example: {\"path\": \"main.py\", \"old_string\": \"x = 1\", \
+                       \"new_string\": \"x = 2\"}.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -233,8 +229,11 @@ impl Tpmcp {
                     &snapshot.content,
                     &args.old_string,
                     &args.new_string,
-                    args.replace_all,
-                    "file",
+                    crate::tools::EditOptions {
+                        replace_all: args.replace_all,
+                        context: "file",
+                        mode: crate::tools::EditMode::File,
+                    },
                 )?;
                 let new_revision = fs::write(&args.path, &updated)?;
                 Ok((
@@ -256,18 +255,17 @@ impl Tpmcp {
 
     #[tool(
         title = "Copy File",
-        description = "Copy `source` to `dest` byte-for-byte through tpmcp — the `cp` of this \
-                       toolset, for hosts without a shell or copy tool. Only the paths travel: \
-                       the bytes stream in chunks without loading into the caller's context, \
-                       honoring the same size cap as every other read; `dest` is written \
-                       atomically (temp file + rename) so it is never observed half-written. \
-                       Unlike py_write the content may be binary (not UTF-8). Pass `revision` \
-                       (the dest's current revision) to refuse overwriting anything but that \
-                       exact file; omit it to overwrite unconditionally, the `cp` semantics of \
-                       a copy primitive — that is why this tool is destructive. Returns the new \
-                       revision of `dest`. Use it to place a source file before streaming its \
-                       content into a notebook cell with `source_file`. Prefer the host's \
-                       native copy tool when available.",
+        description = "Copy source to dest byte-for-byte through tpmcp, the cp of this toolset, \
+                       for hosts without a shell or copy tool. Only the paths travel: bytes \
+                       stream in chunks, never through the caller's context, under the same 32 \
+                       MiB cap; dest is written atomically (temp file next to dest, then \
+                       rename), so it is never observed half-written and a copy across volumes \
+                       works without a shell. Unlike py_write the content may be binary. Pass \
+                       revision (dest's current revision) to refuse overwriting anything but \
+                       that exact file; omit it to overwrite unconditionally, the cp semantics \
+                       of a copy primitive, which is why this tool is destructive. Returns the \
+                       new revision of dest. Example: {\"source\": \"a.bin\", \"dest\": \
+                       \"b.bin\"}.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -306,14 +304,14 @@ impl Tpmcp {
 
     #[tool(
         title = "Move File",
-        description = "Move `source` to `dest` through tpmcp — the `mv` of this toolset, for \
-                       hosts without a shell or move tool: the same verified copy as \
-                       file_copy, then the source is removed. The removal runs only after the \
-                       copy is verified, so a failed move never loses bytes; if only the \
-                       removal fails the answer says so and `dest` stands. Pass `revision` to \
-                       refuse overwriting anything but that exact `dest`; omit it to overwrite \
-                       unconditionally. Returns the new revision of `dest`. Prefer the host's \
-                       native move tool when available.",
+        description = "Move source to dest through tpmcp, the mv of this toolset, for hosts \
+                       without a shell or move tool: the same verified copy as file_copy, then \
+                       the source is removed. The removal runs only after the copy is verified, \
+                       so a failed move never loses bytes; if only the removal fails the answer \
+                       says so and dest stands. Pass revision to refuse overwriting anything \
+                       but that exact dest; omit it to overwrite unconditionally. Returns the \
+                       new revision of dest. Example: {\"source\": \"a.py\", \"dest\": \
+                       \"b.py\"}.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -326,9 +324,13 @@ impl Tpmcp {
         Parameters(args): Parameters<FileTransferArgs>,
     ) -> Result<CallToolResult, Error> {
         blocking(move || {
-            let (new_revision, bytes, note) = fs::with_file_lock(&args.dest, || {
-                fs::move_stream(&args.source, &args.dest, args.revision.as_deref())
-            })?;
+            // A move serializes BOTH paths: the copy reads the source and the
+            // removal deletes it, so a competing edit on the source must wait
+            // for the whole flow instead of landing between copy and remove.
+            let (new_revision, bytes, note) =
+                fs::with_file_locks(&[&args.source, &args.dest], || {
+                    fs::move_stream(&args.source, &args.dest, args.revision.as_deref())
+                })?;
             let source = args.source.display().to_string();
             let dest = args.dest.display().to_string();
             let summary = match &note {
@@ -358,13 +360,15 @@ impl Tpmcp {
 
     #[tool(
         title = "Delete File",
-        description = "Delete a file through tpmcp — the `rm` of this toolset, for hosts \
-                       without a shell or delete tool. Pass `revision` (the file's current \
-                       revision) to refuse deleting anything but that exact file; omit it to \
-                       delete unconditionally, the `rm` semantics of a delete primitive — \
-                       that is why this tool is destructive. Returns the revision of the \
-                       bytes that were deleted. Prefer the host's native delete tool when \
-                       available.",
+        description = "Delete a file through tpmcp, for hosts without a shell or delete tool. \
+                       Unlike a bare rm, it reads the bytes first so it can return the revision \
+                       it removed and honor the optional guard; a file over the 32 MiB read \
+                       cap, or one that is not a regular readable file, is refused instead of \
+                       unlinked. Pass revision (the file's current revision) to refuse deleting \
+                       anything but that exact file; omit it to delete unconditionally, the rm \
+                       semantics of a delete primitive, which is why this tool is destructive. \
+                       Returns the revision of the bytes that were deleted. Example: {\"path\": \
+                       \"old.py\"}.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,

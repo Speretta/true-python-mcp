@@ -206,19 +206,15 @@ impl ConfigurationTransformer for NoOpTransformer {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // test assertion idiom
 mod tests {
     use super::*;
     use ruff_linter::registry::Rule;
     use std::fs;
+    use tpmcp_test_support::Must;
 
-    /// A unique, cleaned scratch dir for one test (unit tests have no access to
-    /// `tests/common::temp_dir`).
+    /// A unique, cleaned scratch dir for one test.
     fn scratch(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("tpmcp-settings-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+        tpmcp_test_support::temp_dir(tag)
     }
 
     /// ruff's precedence is "closest wins", not a merge: a project config makes
@@ -228,15 +224,15 @@ mod tests {
     fn project_config_shadows_user() {
         let dir = scratch("shadow");
         let project = dir.join("project.toml");
-        fs::write(&project, "line-length = 120\n").unwrap();
+        fs::write(&project, "line-length = 120\n").must();
         let user = dir.join("user.toml");
-        fs::write(&user, "line-length = 100\n[lint]\nselect = [\"E501\"]\n").unwrap();
+        fs::write(&user, "line-length = 100\n[lint]\nselect = [\"E501\"]\n").must();
 
-        let settings = build_settings(Some(&project), Some(&user)).unwrap();
+        let settings = build_settings(Some(&project), Some(&user)).must();
         assert_eq!(settings.linter.line_length.value(), 120);
         assert!(!settings.linter.rules.enabled(Rule::LineTooLong));
         assert!(settings.linter.rules.enabled(Rule::UnusedImport));
-        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&dir).must();
     }
 
     /// A global-only config is honored: its `line-length` and `select` apply
@@ -245,12 +241,12 @@ mod tests {
     fn user_only_is_honored() {
         let dir = scratch("user-only");
         let user = dir.join("user.toml");
-        fs::write(&user, "line-length = 100\n[lint]\nselect = [\"E501\"]\n").unwrap();
+        fs::write(&user, "line-length = 100\n[lint]\nselect = [\"E501\"]\n").must();
 
-        let settings = build_settings(None, Some(&user)).unwrap();
+        let settings = build_settings(None, Some(&user)).must();
         assert_eq!(settings.linter.line_length.value(), 100);
         assert!(settings.linter.rules.enabled(Rule::LineTooLong));
         assert!(!settings.linter.rules.enabled(Rule::UnusedImport));
-        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_dir_all(&dir).must();
     }
 }

@@ -21,44 +21,32 @@ use crate::ty::{self, PythonTarget};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PyDocsArgs {
-    /// Dotted Python symbol to resolve, e.g. `json.dumps`, `typing.Any`,
-    /// `print`. The first segment is an import (or a builtin); the rest are
-    /// walked as attributes.
+    /// Dotted Python symbol to resolve, e.g. `json.dumps` or `print`.
     pub symbol: String,
-    /// Optional anchor: a `.py`/`.ipynb` file or a directory. A file anchors
-    /// at its parent directory, a directory anchors at itself, and the search
-    /// root and environment are discovered next to it, as `ty_check` does.
+    /// Optional anchor: a .py/.ipynb file or a directory for the search root.
     /// Omit to anchor at the current directory.
     #[serde(default)]
     pub path: Option<PathBuf>,
-    /// Optional path to a Python interpreter or a virtual-environment root to
-    /// resolve against (its site-packages). Omit to auto-discover the
-    /// environment: VIRTUAL_ENV, CONDA_PREFIX, then a `.venv`/`venv` ancestor
-    /// walk, then the system Python.
+    /// Optional Python interpreter or virtual-environment root to resolve
+    /// against. Omit to auto-discover.
     #[serde(default)]
     pub python: Option<PathBuf>,
-    /// Result format, "markdown" (default) or "json".
+    /// "markdown" (default) or "json".
     #[serde(default)]
     pub format: Format,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PyModuleMembersArgs {
-    /// A single Python module to enumerate, e.g. `json`, `pathlib`, `numpy`.
-    /// The resolved members are listed with their kind, one-line signature and
-    /// one-line docstring.
+    /// A single module to enumerate, e.g. `json` or `numpy`.
     pub module: String,
-    /// Optional anchor for the search root and environment, matching
-    /// `py_docs`'s `path`: a file anchors at its parent directory, a
-    /// directory anchors at itself. Omit to anchor at the current directory.
+    /// Optional anchor for the search root, matching py_docs.
     #[serde(default)]
     pub path: Option<PathBuf>,
-    /// Optional Python interpreter or virtual-environment root to resolve
-    /// against, matching `py_docs`'s `python`. Omit to auto-discover the
-    /// environment.
+    /// Optional interpreter or environment, matching py_docs.
     #[serde(default)]
     pub python: Option<PathBuf>,
-    /// Result format, "markdown" (default) or "json".
+    /// "markdown" (default) or "json".
     #[serde(default)]
     pub format: Format,
 }
@@ -67,16 +55,15 @@ pub struct PyModuleMembersArgs {
 impl Tpmcp {
     #[tool(
         title = "Python Docs",
-        description = "Resolve a dotted Python symbol (`json.dumps`, `typing.Any`, `print`) to \
-                       its kind, signature, parameters, return type and docstring, using Astral's \
+        description = "Resolve a dotted Python symbol (json.dumps, typing.Any, print) to its \
+                       kind, signature, parameters, return type and docstring, using Astral's \
                        ty (compiled in, no interpreter, no subprocess). The first segment is an \
-                       import or a builtin; the remaining segments are walked as attributes. Pass \
-                       `path` to anchor the search root (a `.py`/`.ipynb` file or a directory) \
-                       and `python` to resolve against a specific interpreter or virtual \
-                       environment; omit both to anchor at the current directory and \
-                       auto-discover the environment. The response records the resolution path \
-                       hop by hop and whether the symbol was unique, overloaded, or ambiguous. \
-                       Read-only.",
+                       import or builtin; the rest are walked as attributes. Pass path to anchor \
+                       the search root (.py/.ipynb file or directory) and python to pin an \
+                       interpreter or virtual environment; omit both for the current directory \
+                       and auto-discovery. The answer records the resolution hops and whether \
+                       the symbol was unique, overloaded or ambiguous. Read-only. Example: \
+                       {\"symbol\": \"json.dumps\"}.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -107,15 +94,12 @@ impl Tpmcp {
 
     #[tool(
         title = "Python Module Members",
-        description = "Enumerate a Python module's members (`json`, `pathlib`, `numpy`) with each \
-                       member's kind, a one-line signature and a one-line docstring, using \
-                       Astral's ty (compiled in, no interpreter, no subprocess). The listing is \
-                       ordered by ty's name convention (public names first, then dunder, then \
-                       single-underscore) and lexicographically, and is capped for huge packages \
-                       with an explicit `truncated` flag. Pass `path` to anchor the search root \
-                       and `python` to resolve against a specific interpreter or virtual \
-                       environment; omit both to anchor at the current directory and \
-                       auto-discover the environment. Read-only.",
+        description = "Enumerate a module's members (json, pathlib, numpy) with each member's \
+                       kind, one-line signature and one-line docstring, using Astral's ty \
+                       (compiled in, no interpreter, no subprocess). Ordered by ty's convention \
+                       (public names, then dunder, then single-underscore) and lexicographically; \
+                       capped for huge packages with an explicit truncated flag. path and python \
+                       match py_docs. Read-only. Example: {\"module\": \"json\"}.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

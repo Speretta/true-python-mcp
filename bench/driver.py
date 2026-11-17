@@ -14,7 +14,7 @@ Usage (stdio stack - the driver spawns the server):
 
 Usage (HTTP stack - container already running):
   driver.py --stack marimo --url http://127.0.0.1:PORT/mcp/server \
-      --status S --control C --ops-out O --fixture F
+      --status S --control C --ops-out O --fixture F --cidfile CF
 
 --fixture is the run's WORK copy (bench/work/<stack>/bench.ipynb); the
 driver edits it directly for the conflict scenarios and restores it from
@@ -41,6 +41,17 @@ measured per-call latency at the fork+exec cost of the `nb` process itself.
 Per call it also captures the peak RSS of the `nb` process (VmHWM) and of
 the call's whole process tree (that is where the kernel `nb execute` spawns
 shows up), because a CLI has no resident process to weigh.
+
+Every MCP stack gets the same per-call record. While each tools/call is in
+flight the driver polls the server process from the host /proc: for a stdio
+stack that is the container's init process (resolved from --cidfile) or the
+spawned binary when no container is involved; for marimo (streamable HTTP)
+the container's init process is polled the same way. No `docker exec` and
+no correlation with sampler.py's windows is involved. The recorded shape is
+the CLI's: peak process RSS plus peak summed RSS of the call's process
+tree. The semantics are labeled, never faked: a resident server's number
+includes its idle baseline and is a sampled maximum of VmRSS during the
+call, while a CLI call is a fresh process whose VmHWM is exact.
 """
 
 import argparse
@@ -51,6 +62,7 @@ import select
 import shlex
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -98,27 +110,212 @@ class RpcError(Exception):
     pass
 
 
+def container_pid_from_cidfile(cidfile):
+    """Host pid of the container's init process, or None."""
+    if not cidfile:
+        return None
+    try:
+        cid = Path(cidfile).read_text().strip()
+    except OSError:
+        return None
+    if not cid:
+        return None
+    try:
+        p = subprocess.run(
+            ["docker", "inspect", "--format", "{{.State.Pid}}", cid],
+            capture_output=True, text=True, timeout=30)
+        return int(p.stdout.strip())
+    except (ValueError, subprocess.SubprocessError):
+        return None
+
+
+def child_pids(pid):
+    """Direct child pids of `pid`, from the kernel's /proc children list."""
+    kids = []
+    try:
+        tids = os.listdir(f"/proc/{pid}/task")
+    except OSError:
+        return kids
+    for tid in tids:
+        try:
+            txt = open(f"/proc/{pid}/task/{tid}/children").read()
+        except OSError:
+            continue
+        for field in txt.split():
+            try:
+                kids.append(int(field))
+            except ValueError:
+                pass
+    return kids
+
+
+def proc_rss(pid):
+    """(VmRSS bytes, VmHWM bytes) for pid, or None when it is gone."""
+    try:
+        status = open(f"/proc/{pid}/status").read()
+    except OSError:
+        return None
+    rss, hwm = 0, 0
+    for line in status.splitlines():
+        try:
+            if line.startswith("VmRSS:"):
+                rss = int(line.split()[1]) * 1024
+            elif line.startswith("VmHWM:"):
+                hwm = int(line.split()[1]) * 1024
+        except (IndexError, ValueError):
+            continue  # a process exiting mid-read can truncate the line
+    return rss, hwm
+
+
+class RssSampler:
+    """Poll one process tree's RSS while a single tool call is in flight.
+
+    Used for the resident MCP stacks (stdio and marimo's streamable HTTP):
+    a daemon thread walks the server process and its descendants from the
+    host /proc every `interval` seconds and keeps the peak of the root's
+    VmRSS and of the summed RSS of the whole tree. VmHWM is deliberately
+    not the per-call number on a resident server - it is a lifetime
+    high-water mark, so an earlier call's spike would leak into every later
+    call. The sampled maximum is a lower bound on the instantaneous peak;
+    the samples taken before sending and after the response bound the call
+    itself. The lifetime VmHWM is still recorded, as audit data.
+
+    The CLI path (CliClient) keeps VmHWM semantics: every `nb` call is a
+    fresh process, so its VmHWM is exactly that call's peak.
+    """
+
+    def __init__(self, root_pid, interval=0.002):
+        self.root_pid = root_pid
+        self.interval = interval
+        self.peak_process = None
+        self.peak_tree = None
+        self.process_hwm = None
+        self.samples = 0
+        self._stop = threading.Event()
+        self._thread = None
+
+    def _poll(self):
+        if self.root_pid is None:
+            return
+        stack = [self.root_pid]
+        seen = set()
+        tree = 0
+        root_rss = root_hwm = None
+        while stack:
+            pid = stack.pop()
+            if pid in seen:
+                continue
+            seen.add(pid)
+            info = proc_rss(pid)
+            if info is None:
+                continue
+            rss, hwm = info
+            tree += rss
+            if pid == self.root_pid:
+                root_rss, root_hwm = rss, hwm
+            stack.extend(child_pids(pid))
+        if root_rss is None:
+            return
+        self.samples += 1
+        self.peak_process = max(self.peak_process or 0, root_rss)
+        self.peak_tree = max(self.peak_tree or 0, tree)
+        self.process_hwm = max(self.process_hwm or 0, root_hwm)
+
+    def _run(self):
+        while not self._stop.wait(self.interval):
+            try:
+                self._poll()
+            except Exception:
+                pass  # sampling must never break the measured call
+
+    def start(self):
+        if self.root_pid is None:
+            return self
+        self._poll()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+        self._poll()  # the post-response sample closes the call window
+        if self.samples == 0:
+            return None
+        return {
+            "peak_process_rss_bytes": self.peak_process,
+            "peak_tree_rss_bytes": self.peak_tree,
+            "process_hwm_bytes": self.process_hwm,
+            "samples": self.samples,
+            "basis": ("resident server process: max sampled VmRSS during "
+                      "the call; tree = root plus descendants"),
+        }
+
+
+class ProcessProbe:
+    """Resolve (once) the pid whose tree the per-call sampler watches.
+
+    A containerized stack is sampled through its container's init pid: that
+    is the server itself for every image here (the entrypoints exec the
+    server), and the tree walk still reaches the JupyterLab/kernel children
+    that datalayer, block and runpython spawn. A bare stdio launch falls
+    back to the spawned process; a `docker run` wrapper without a cidfile is
+    never mistaken for the server.
+    """
+
+    def __init__(self, cidfile=None, fallback_pid=None):
+        self.cidfile = cidfile
+        self.fallback_pid = fallback_pid
+        self.root_pid = None
+        self.note = "not resolved"
+
+    def prepare(self):
+        pid = container_pid_from_cidfile(self.cidfile)
+        if pid:
+            self.root_pid = pid
+            self.note = f"container init pid {pid} (host /proc)"
+        elif self.fallback_pid:
+            self.root_pid = self.fallback_pid
+            self.note = f"spawned process pid {self.fallback_pid} (host /proc)"
+        else:
+            self.note = ("no container id and no local process; per-call "
+                         "peaks not measured")
+        return self.root_pid
+
+    def pid(self):
+        if self.root_pid is None:
+            self.prepare()
+        return self.root_pid
+
+
 class StdioClient:
     kind = "stdio"
 
-    def __init__(self, argv, stderr_log):
+    def __init__(self, argv, stderr_log, cidfile=None):
         self.next_id = 0
         self.err = open(stderr_log, "wb")
         self.start_ms = now_ms()
         self.proc = subprocess.Popen(
             argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err
         )
+        # A `docker run` wrapper is not the server; only sample the spawned
+        # pid when the command is the server binary itself. With a cidfile
+        # the container's init pid is used either way.
+        via_docker = os.path.basename(argv[0]) == "docker"
+        self.probe = ProcessProbe(cidfile, None if via_docker else self.proc.pid)
+
+    def prepare_probe(self):
+        return self.probe.prepare()
+
+    def probe_note(self):
+        return self.probe.note
 
     def _send(self, msg):
         self.proc.stdin.write((json.dumps(msg) + "\n").encode())
         self.proc.stdin.flush()
 
-    def request(self, method, params=None, timeout=300):
-        self.next_id += 1
-        mid = self.next_id
-        msg = {"jsonrpc": "2.0", "id": mid, "method": method}
-        if params is not None:
-            msg["params"] = params
+    def _exchange(self, mid, msg, method, timeout):
         self._send(msg)
         deadline = time.time() + timeout
         while True:
@@ -142,6 +339,23 @@ class StdioClient:
                 else:
                     reply["error"] = {"code": -32601, "message": "method not found"}
                 self._send(reply)
+
+    def request(self, method, params=None, timeout=300):
+        self.next_id += 1
+        mid = self.next_id
+        msg = {"jsonrpc": "2.0", "id": mid, "method": method}
+        if params is not None:
+            msg["params"] = params
+        sampler = RssSampler(self.probe.pid()) if method == "tools/call" else None
+        if sampler is not None:
+            sampler.start()
+        try:
+            m = self._exchange(mid, msg, method, timeout)
+        finally:
+            mem = sampler.stop() if sampler is not None else None
+        if mem:
+            m["mem"] = mem
+        return m
 
     def notify(self, method, params=None):
         msg = {"jsonrpc": "2.0", "method": method}
@@ -169,12 +383,22 @@ class HttpClient:
 
     kind = "http"
 
-    def __init__(self, url, headers=None):
+    def __init__(self, url, headers=None, cidfile=None):
         self.url = url
         self.headers = dict(headers) if headers else {}
         self.next_id = 0
         self.session = None
         self.start_ms = now_ms()
+        # marimo runs in a container; its init pid is the HTTP server. The
+        # same host-/proc sampler the stdio stacks use watches it during a
+        # call, so no docker exec and no sampler.py correlation is needed.
+        self.probe = ProcessProbe(cidfile)
+
+    def prepare_probe(self):
+        return self.probe.prepare()
+
+    def probe_note(self):
+        return self.probe.note
 
     def _post(self, msg, timeout=300):
         headers = {
@@ -224,9 +448,17 @@ class HttpClient:
         msg = {"jsonrpc": "2.0", "id": self.next_id, "method": method}
         if params is not None:
             msg["params"] = params
-        m = self._post(msg, timeout)
+        sampler = RssSampler(self.probe.pid()) if method == "tools/call" else None
+        if sampler is not None:
+            sampler.start()
+        try:
+            m = self._post(msg, timeout)
+        finally:
+            mem = sampler.stop() if sampler is not None else None
         if m is None:
             raise RpcError(f"no response body for {method}")
+        if mem:
+            m["mem"] = mem
         return m
 
     def notify(self, method, params=None):
@@ -285,21 +517,7 @@ class CliClient:
         self._root = None
 
     def _container_pid(self):
-        if not self.cidfile:
-            return None
-        try:
-            cid = Path(self.cidfile).read_text().strip()
-        except OSError:
-            return None
-        if not cid:
-            return None
-        try:
-            p = subprocess.run(
-                ["docker", "inspect", "--format", "{{.State.Pid}}", cid],
-                capture_output=True, text=True, timeout=30)
-            return int(p.stdout.strip())
-        except (ValueError, subprocess.SubprocessError):
-            return None
+        return container_pid_from_cidfile(self.cidfile)
 
     def _watch_root(self):
         """Host pid to poll under: the container's init (commands sent to
@@ -372,6 +590,7 @@ class CliClient:
         if not nb:
             return
         acc["nb_seen"] = True
+        acc["polls"] = acc.get("polls", 0) + 1
         members = {nb[0][0]}
         changed = True
         while changed:
@@ -428,17 +647,32 @@ class CliClient:
                     rc = int(digits) if digits.isdigit() else None
                     ms = now_ms() - t0
                     ok = rc == 0
+                    nb_peak = acc.get("nb") if acc.get("nb_seen") else None
+                    tree_peak = acc.get("tree") if acc.get("nb_seen") else None
                     return {
                         "result": {
                             "content": [{"type": "text", "text": "".join(out)}],
                             "isError": not ok,
                         },
+                        # `mem` is the unified per-call record every stack
+                        # writes; `cli` stays as the CLI's richer audit
+                        # block (argv, rc, wall) and keeps the old field
+                        # names readable.
+                        "mem": {
+                            "peak_process_rss_bytes": nb_peak,
+                            "peak_tree_rss_bytes": tree_peak,
+                            "process_hwm_bytes": nb_peak,
+                            "samples": acc.get("polls"),
+                            "basis": ("fresh `nb` process per call: exact "
+                                      "VmHWM while it ran; tree = `nb` plus "
+                                      "the kernel it spawns"),
+                        },
                         "cli": {
                             "argv": argv,
                             "rc": rc,
                             "ms": ms,
-                            "peak_nb_rss_bytes": acc.get("nb") if acc.get("nb_seen") else None,
-                            "peak_tree_rss_bytes": acc.get("tree") if acc.get("nb_seen") else None,
+                            "peak_nb_rss_bytes": nb_peak,
+                            "peak_tree_rss_bytes": tree_peak,
                         },
                     }
                 out.append(text + "\n")
@@ -459,6 +693,9 @@ class CliClient:
         except Exception:
             pass
 
+    def probe_note(self):
+        return "fresh `nb` process per call: VmHWM from host /proc"
+
 
 def result_text(resp):
     r = resp.get("result") or {}
@@ -478,14 +715,45 @@ def is_error(resp):
     return bool((resp.get("result") or {}).get("isError"))
 
 
+REVISION_HEX = 16
+HEX_DIGITS = "0123456789abcdef"
+
+
+def _is_revision_hex(value):
+    """The server's revision body: exactly 16 lowercase hex characters."""
+    return len(value) == REVISION_HEX and all(c in HEX_DIGITS for c in value)
+
+
+def _token_at(rest):
+    """The revision token starting at `rest`, or None.
+
+    Accepts the canonical `b3:<16 hex>` spelling and the legacy bare 16-hex
+    spelling, the same two forms the server accepts. A longer hex run (a
+    64-hex SHA-256 from a host read tool) is not a token, and neither is the
+    first 16 characters of one.
+    """
+    if rest.startswith("b3:"):
+        body = rest[3 : 3 + REVISION_HEX]
+        after = rest[3 + REVISION_HEX : 3 + REVISION_HEX + 1]
+        # An empty `after` is end-of-string: the token is still complete.
+        if _is_revision_hex(body) and (not after or after not in HEX_DIGITS):
+            return "b3:" + body
+        return None
+    body = rest[:REVISION_HEX]
+    after = rest[REVISION_HEX : REVISION_HEX + 1]
+    if _is_revision_hex(body) and (not after or after not in HEX_DIGITS):
+        return body
+    return None
+
+
 def find_revision(text):
-    """tpmcp markdown carries `revision: <16 hex>` (possibly mid-line)."""
+    """tpmcp markdown carries `revision: b3:<16 hex>` (possibly mid-line)."""
     marker = "revision: "
     i = text.find(marker)
     while i != -1:
-        frag = text[i + len(marker) : i + len(marker) + 16]
-        if len(frag) == 16 and all(c in "0123456789abcdef" for c in frag):
-            return frag
+        token = _token_at(text[i + len(marker) :])
+        if token is not None:
+            return token
         i = text.find(marker, i + 1)
     return None
 
@@ -895,19 +1163,30 @@ def call(client, tool, args, ops_entry):
 
 
 def attempt_peaks(ops_entry):
-    """(peak nb RSS, peak call-tree RSS) across a step's attempts, or Nones.
+    """(peak process RSS, peak call-tree RSS) across a step's attempts.
 
-    Only CLI attempts carry the `cli` block (see CliClient); MCP stacks
-    have a resident process instead of per-call peaks and return None.
+    Every transport writes the unified `mem` block next to the response:
+    the CLI's fresh `nb` process (VmHWM) and every resident MCP server
+    (max sampled VmRSS during the call). Attempts from runs that predate
+    the unified block fall back to the old `cli` field names.
     """
-    nb, tree = [], []
+    proc, tree = [], []
     for a in ops_entry.get("attempts", []):
-        cli = (a.get("response") or {}).get("cli") or {}
-        if cli.get("peak_nb_rss_bytes") is not None:
-            nb.append(cli["peak_nb_rss_bytes"])
-        if cli.get("peak_tree_rss_bytes") is not None:
-            tree.append(cli["peak_tree_rss_bytes"])
-    return (max(nb) if nb else None, max(tree) if tree else None)
+        resp = a.get("response") or {}
+        mem = resp.get("mem") or {}
+        p = mem.get("peak_process_rss_bytes")
+        t = mem.get("peak_tree_rss_bytes")
+        if p is None or t is None:
+            cli = resp.get("cli") or {}
+            if p is None:
+                p = cli.get("peak_nb_rss_bytes")
+            if t is None:
+                t = cli.get("peak_tree_rss_bytes")
+        if p is not None:
+            proc.append(p)
+        if t is not None:
+            tree.append(t)
+    return (max(proc) if proc else None, max(tree) if tree else None)
 
 
 def run_step(client, st, ctx, ops_log):
@@ -1072,7 +1351,7 @@ def run_workflow_probe(stack, client, ctx, host_dir):
         entry["ms"] = now_ms() - t0
         entry["ok"] = ok
         entry["calls"] = len(entry["attempts"])
-        entry["peak_nb_rss_bytes"], entry["peak_tree_rss_bytes"] = \
+        entry["peak_process_rss_bytes"], entry["peak_tree_rss_bytes"] = \
             attempt_peaks(entry)
         return entry, resp
 
@@ -1160,7 +1439,8 @@ def main():
                     help="host path of the run's work copy of bench.ipynb")
     ap.add_argument("--cidfile", help="container id file; used to write the "
                     "external change through docker exec when the server "
-                    "leaves root-owned files (datalayer)")
+                    "leaves root-owned files (datalayer) and to resolve the "
+                    "container init pid sampled for per-call peak RSS")
     ap.add_argument("--url", help="streamable-HTTP endpoint (marimo)")
     ap.add_argument("--notebook-path",
                     help="CLI stacks: the notebook path as the CLI sees it "
@@ -1214,12 +1494,13 @@ def main():
             client.close()
             return 0
     elif args.url:
-        client = HttpClient(args.url)
+        client = HttpClient(args.url, cidfile=args.cidfile)
     else:
         if not args.argv:
             print("stdio stack needs a server command after --", file=sys.stderr)
             return 2
-        client = StdioClient(args.argv, args.ops_out + ".server-stderr.log")
+        client = StdioClient(args.argv, args.ops_out + ".server-stderr.log",
+                             cidfile=args.cidfile)
 
     if args.stack != "nbcli":
         try:
@@ -1249,6 +1530,13 @@ def main():
             print(f"[driver] tools dumped: {', '.join(tool_names)}")
             client.close()
             return 0
+
+    # Resolve the pid the per-call sampler will watch before any timed
+    # operation runs, so the one `docker inspect` is not charged to an op.
+    prepare = getattr(client, "prepare_probe", None)
+    if prepare is not None:
+        prepare()
+        print(f"[driver] per-call peak probe: {client.probe_note()}", flush=True)
 
     coord.status(f"time_to_ready_ms={ready_ms}")
     if args.stack == "nbcli":
@@ -1293,7 +1581,7 @@ def main():
             coord.status(f"op={st['label']} skipped")
         else:
             res["ok"] = ok
-            res["peak_nb_rss_bytes"], res["peak_tree_rss_bytes"] = \
+            res["peak_process_rss_bytes"], res["peak_tree_rss_bytes"] = \
                 attempt_peaks(entry)
             coord.status(f"op={st['label']} {'ok' if ok else 'error'}")
         results.append(res)
@@ -1317,7 +1605,7 @@ def main():
                 entry = ops_log[n_log] if len(ops_log) > n_log else {}
                 res = {"label": label, "ok": True, "ms": now_ms() - t0,
                        "calls": len(entry.get("attempts", []))}
-                res["peak_nb_rss_bytes"], res["peak_tree_rss_bytes"] = \
+                res["peak_process_rss_bytes"], res["peak_tree_rss_bytes"] = \
                     attempt_peaks(entry)
                 results.append(res)
                 print(f"[driver] {label}: {verdict}")
@@ -1355,6 +1643,7 @@ def main():
             "tools": tool_names,
             "op_results": results,
             "log": ops_log,
+            "percall_probe": getattr(client, "probe_note", lambda: None)(),
         }
         if args.stack == "nbcli":
             doc["tools_note"] = ("CLI pseudo-tools, one `nb` shell invocation "
