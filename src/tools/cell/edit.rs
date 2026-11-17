@@ -10,10 +10,25 @@ use crate::fs;
 use crate::notebook::{Cell, Notebook};
 use crate::render::{self, Detail, WithOutputs};
 use crate::server::Tpmcp;
-use crate::tools::{apply_edit, blocking, mutation_result, resolve_text_or_file, with_notebook};
+use crate::tools::{
+    Anchor, EditMode, OnStale, blocking, check_edit_request, classify_anchor, mutation_result,
+    replace_anchor, resolve_text_or_file, with_notebook,
+};
 
-use super::request::resolve_index;
+use super::request::{is_stable_ref, resolve_index};
 use super::{CellEditArgs, CellSetSourceArgs, preview_line};
+
+/// What one `cell_edit` call did, in the terms the ledger records.
+struct EditOutcome {
+    index: usize,
+    diff: String,
+    revision: String,
+    base_revision: String,
+    previous_revision: String,
+    rebased: bool,
+    already_applied: bool,
+    anchor_status: &'static str,
+}
 
 #[tool_router(router = cell_edit_router, vis = "pub")]
 impl Tpmcp {
@@ -23,7 +38,9 @@ impl Tpmcp {
                        like an editor's edit tool. old_string must be non-empty and unique \
                        unless replace_all is set. Returns a unified diff and the new revision; \
                        outputs and metadata are preserved. Address by 0-based index, Jupyter id or marimo \
-                       name; \"2\" falls back to an index. Example: {\"cell\": 2, \
+                       name; \"2\" falls back to an index. If another writer may change the file \
+                       between your read and this call, address the cell by id or name; a single \
+                       sequential call may use an index. Example: {\"cell\": 2, \
                        \"old_string\": \"x = 1\", \"new_string\": \"x = 2\"}.",
         annotations(
             read_only_hint = false,
@@ -36,36 +53,55 @@ impl Tpmcp {
         &self,
         Parameters(args): Parameters<CellEditArgs>,
     ) -> Result<CallToolResult, Error> {
+        let on_stale = self.on_stale();
         blocking(move || {
-            let ((index, diff), new_revision) =
-                with_notebook(&args.path, &args.revision, |notebook| {
-                    let index = resolve_index(notebook.cells(), &args.cell)?;
-                    let source = notebook.cells()[index].source_text().into_owned();
-                    let updated = apply_edit(
-                        &source,
-                        &args.old_string,
-                        &args.new_string,
-                        crate::tools::EditOptions {
-                            replace_all: args.replace_all,
-                            context: &format!("cell {index}"),
-                            mode: crate::tools::EditMode::CellBody,
-                        },
-                    )?;
-                    notebook.set_source(index, &updated)?;
-                    // Report the bytes actually stored, not the pre-mutation
-                    // request: a format normalization must never make the
-                    // answer disagree with the file.
-                    let stored = notebook.cells()[index].source_text().into_owned();
-                    let diff = render::unified_diff(&source, &stored);
-                    Ok((index, diff))
-                })?;
+            let outcome = fs::with_file_lock(&args.path, || edit_one_cell(&args, on_stale))?;
+            let EditOutcome {
+                index,
+                diff,
+                revision,
+                base_revision,
+                previous_revision,
+                rebased,
+                already_applied,
+                anchor_status,
+            } = outcome;
+            let summary = if already_applied {
+                format!("cell {index} already contains new_string (0-based); nothing was written")
+            } else {
+                format!("edited cell {index} (0-based)")
+            };
             Ok(mutation_result(
                 args.format,
-                format!("edited cell {index} (0-based)"),
+                summary,
                 &args.path,
-                &new_revision,
-                || Some(format!("```diff\n{diff}```")),
-                || json!({"cell": index, "diff": diff.as_str()}),
+                &revision,
+                || {
+                    if already_applied {
+                        return Some(format!(
+                            "already applied: cell {index} (0-based) already contains \
+                             new_string; the edit was not applied again"
+                        ));
+                    }
+                    if rebased {
+                        return Some(format!(
+                            "rebased: true (base {base_revision}, applied onto \
+                             {previous_revision})\n\n```diff\n{diff}```"
+                        ));
+                    }
+                    Some(format!("```diff\n{diff}```"))
+                },
+                || {
+                    json!({
+                        "cell": index,
+                        "diff": diff.as_str(),
+                        "rebased": rebased,
+                        "base_revision": base_revision.as_str(),
+                        "previous_revision": previous_revision.as_str(),
+                        "already_applied": already_applied,
+                        "anchor_status": anchor_status,
+                    })
+                },
             ))
         })
         .await
@@ -207,4 +243,127 @@ impl Tpmcp {
         })
         .await
     }
+}
+
+/// The `cell_edit` body inside the path lock. One read yields the content,
+/// its revision and the pre-read stat; the anchor is checked against that
+/// same snapshot; the write happens only after every check passed.
+///
+/// A stale caller revision is not automatically an error: when
+/// `on_stale = rebase`, the cell is addressed by a Jupyter id or marimo name,
+/// the anchor matches, and `replace_all` is off, the edit is applied onto the
+/// current file and reported as `rebased`. The verified stamp records the
+/// revision that was actually edited, so the pre-rename recheck stays
+/// correct.
+fn edit_one_cell(args: &CellEditArgs, on_stale: OnStale) -> Result<EditOutcome, Error> {
+    let base_revision = fs::normalize_revision(&args.path, &args.revision)?;
+    let read = fs::read_stamped(&args.path)?;
+    let previous_revision = read.snapshot.revision.clone();
+    let rev_ok = previous_revision == base_revision;
+    let mut notebook = crate::notebook::open(&read.snapshot.content)
+        .map_err(|message| Error::parse(&args.path, message))?;
+    let index = resolve_index(notebook.cells(), &args.cell)?;
+    check_edit_request(&args.old_string, &args.new_string, &format!("cell {index}"))?;
+    let source = notebook.cells()[index].source_text().into_owned();
+    let anchor = classify_anchor(
+        &source,
+        &args.old_string,
+        args.replace_all,
+        EditMode::CellBody,
+    );
+    match anchor {
+        Anchor::NotFound { detail } => {
+            // Idempotency applies only to a STALE revision: another writer
+            // may have applied the same edit since the caller read. With a
+            // fresh revision the caller is looking at the current file, so a
+            // missing anchor is a real miss and already_applied would mask it.
+            // Nothing is written here, so this answer cannot lose a
+            // concurrent edit.
+            if !rev_ok && !args.new_string.is_empty() && source.contains(&args.new_string) {
+                return Ok(EditOutcome {
+                    index,
+                    diff: String::new(),
+                    revision: previous_revision.clone(),
+                    base_revision,
+                    previous_revision,
+                    rebased: false,
+                    already_applied: true,
+                    anchor_status: "not_found",
+                });
+            }
+            return Err(Error::AnchorNotFound {
+                path: args.path.clone(),
+                cell: index,
+                detail,
+                expected: base_revision,
+                current: previous_revision,
+                stale: !rev_ok,
+            });
+        }
+        Anchor::Ambiguous { occurrences } => {
+            return Err(Error::AnchorAmbiguous {
+                path: args.path.clone(),
+                cell: index,
+                occurrences,
+                expected: base_revision,
+                current: previous_revision,
+                stale: !rev_ok,
+            });
+        }
+        Anchor::Matched => {}
+    }
+    if !rev_ok {
+        if on_stale == OnStale::Conflict {
+            return Err(Error::StaleEditRefused {
+                path: args.path.clone(),
+                expected: base_revision,
+                current: previous_revision,
+            });
+        }
+        if !is_stable_ref(notebook.cells(), &args.cell, index) {
+            return Err(Error::RebaseNeedsStableRef {
+                path: args.path.clone(),
+                cell: index,
+                expected: base_revision,
+                current: previous_revision,
+            });
+        }
+        if args.replace_all {
+            return Err(Error::RebaseUnsafeReplaceAll {
+                path: args.path.clone(),
+                expected: base_revision,
+                current: previous_revision,
+            });
+        }
+    }
+    let updated = replace_anchor(
+        &source,
+        &args.old_string,
+        &args.new_string,
+        args.replace_all,
+    );
+    notebook.set_source(index, &updated)?;
+    // Report the bytes actually stored, not the pre-mutation request: a
+    // format normalization must never make the answer disagree with the file.
+    let stored = notebook.cells()[index].source_text().into_owned();
+    let diff = render::unified_diff(&source, &stored);
+    let serialized = notebook.serialize();
+    let revision = if serialized == read.snapshot.content {
+        // No-op: never rewrite, so an untouched file keeps its mtime and the
+        // flow consumes no stamp.
+        previous_revision.clone()
+    } else {
+        fs::record_stamp(&args.path, &read);
+        fs::write(&args.path, &serialized)?
+    };
+    Ok(EditOutcome {
+        index,
+        diff,
+        revision,
+        base_revision,
+        previous_revision,
+        rebased: !rev_ok,
+        already_applied: false,
+        anchor_status: "matched",
+    })
 }

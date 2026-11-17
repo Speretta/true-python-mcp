@@ -55,9 +55,32 @@ changes" below, so a client or a crate consumer can find them in one place.
 - `cell_insert` refuses a marimo body that already starts with a block
   wrapper (`@app.cell`, `@app.function`, `@app.class_definition`,
   `with app.setup`); `notebook_check` flags a nested wrapper.
+- `cell_edit` rebases a stale revision by default. When the cell is addressed
+  by a Jupyter id or marimo name and `old_string` still matches once, the edit
+  is applied onto the current file and the answer reports `rebased: true`
+  with `base_revision` and `previous_revision`. A stale index ref,
+  `replace_all`, a missing anchor and a repeated anchor are refused with
+  typed errors: `rebase_needs_stable_ref`, `rebase_unsafe_replace_all`,
+  `anchor_not_found` and `anchor_ambiguous`. The old `invalid_input` kind no
+  longer covers an anchor miss, and `--on-stale=conflict` (or
+  `TPMCP_ON_STALE=conflict`) restores the exact-revision behavior.
+- The public `Error` enum gains `AnchorNotFound`, `AnchorAmbiguous`,
+  `RebaseNeedsStableRef`, `RebaseUnsafeReplaceAll` and `StaleEditRefused`. A
+  downstream exhaustive `match` must add five arms; the `kind()` codes are
+  `anchor_not_found`, `anchor_ambiguous`, `rebase_needs_stable_ref`,
+  `rebase_unsafe_replace_all`, and `conflict` for `StaleEditRefused`. New
+  public items: `tools::OnStale`, `tools::Anchor`,
+  `tools::check_edit_request`, `tools::classify_anchor`,
+  `tools::replace_anchor`, `Tpmcp::with_on_stale`, `fs::StampedRead`,
+  `fs::read_stamped` and `fs::record_stamp`.
 
 ### Added
 
+- `cell_edit` automatic rebase: one read checks the current revision and the
+  anchor against the same snapshot, and a stale edit by id or name rebases
+  when the anchor still matches. Repeating an applied edit answers
+  `already_applied: true` without a write. `--on-stale=conflict` and
+  `TPMCP_ON_STALE=conflict` keep the strict exact-revision mode for audits.
 - `cell_restore` restores a deleted cell's full payload: Jupyter keeps source,
   metadata, outputs, execution_count and attachments (markdown and raw cells),
   reuses the deleted id when it is free and reports the fresh id otherwise;

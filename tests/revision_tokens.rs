@@ -144,9 +144,11 @@ fn conflict_message_reports_the_current_b3_token() {
     assert!(!err, "{text}");
     let stale = "b3:0000000000000000";
 
+    // cell_set_source keeps the exact-revision contract; cell_edit's rebase
+    // has its own refusal kinds, covered in tests/cell_edit_rebase.rs.
     let (err, text, sc) = server.call(
-        "cell_edit",
-        json!({"path": path, "cell": 0, "old_string": "x = 1", "new_string": "x = 2",
+        "cell_set_source",
+        json!({"path": path, "cell": 0, "source": "x = 2\n",
                "revision": stale, "format": "json"}),
     );
     assert!(err, "a stale token must conflict: {text}");

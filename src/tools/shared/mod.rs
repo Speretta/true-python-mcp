@@ -6,7 +6,10 @@ mod edit;
 mod io;
 
 pub use args::CellType;
-pub use edit::{EditMode, EditOptions, apply_edit};
+pub use edit::{
+    Anchor, EditMode, EditOptions, OnStale, apply_edit, check_edit_request, classify_anchor,
+    replace_anchor,
+};
 pub use io::{
     blocking, check_cell_index, mutation_result, read_notebook, resolve_text_or_file, respond,
     with_notebook,

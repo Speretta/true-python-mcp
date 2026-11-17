@@ -2,9 +2,7 @@
 
 use std::fs;
 use std::io::Read as _;
-use std::path::Path;
-#[cfg(debug_assertions)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::error::Error;
 
@@ -23,6 +21,57 @@ pub fn read(path: &Path) -> Result<Snapshot, Error> {
     })?;
     let revision = revision_of(content.as_bytes());
     Ok(Snapshot { content, revision })
+}
+
+/// A read that did not require a caller revision: the snapshot plus the
+/// pre-read fingerprint and resolved target the pre-rename recheck needs.
+///
+/// The fields are private outside this module so a caller cannot invent a
+/// stamp: it must go through [`read_stamped`] and [`record_stamp`], which
+/// keeps the fingerprint's read-before-bytes order intact.
+#[derive(Debug)]
+pub struct StampedRead {
+    /// The bytes read, with their content revision.
+    pub snapshot: Snapshot,
+    /// `(mtime, size)` taken BEFORE the bytes were read.
+    stat: Option<lock::FileStat>,
+    /// The file the path resolved to at read time.
+    target: PathBuf,
+}
+
+/// Read a text file without judging the caller's revision, capturing the
+/// stat fingerprint BEFORE the read. The single read yields the content and
+/// its revision; the caller decides whether a stale revision is acceptable
+/// and, when it writes the result, records this stamp first so the
+/// pre-rename recheck sees an external save landing mid-call.
+///
+/// `cell_edit` is the only user: it needs one read to compare revisions AND
+/// validate the text anchor, and it must record the revision it actually
+/// applied onto. Every other mutating flow uses [`read_verified`].
+pub fn read_stamped(path: &Path) -> Result<StampedRead, Error> {
+    let target = resolve_target(path);
+    let stat = stat_fingerprint(path);
+    let snapshot = read(path)?;
+    Ok(StampedRead {
+        snapshot,
+        stat,
+        target,
+    })
+}
+
+/// Record the verified stamp that [`crate::fs::write`] consumes before its
+/// rename, from a [`read_stamped`] read. Same conflict contract as
+/// [`read_verified`], but the accepted revision is the one the read saw, not
+/// a caller-supplied token.
+pub fn record_stamp(path: &Path, read: &StampedRead) {
+    lock::record_verified(
+        &lock::stamp_key(path),
+        lock::VerifiedStamp {
+            stat: read.stat,
+            revision: read.snapshot.revision.clone(),
+            target: read.target.clone(),
+        },
+    );
 }
 
 /// Read a text file and verify it matches the caller-supplied `revision`.

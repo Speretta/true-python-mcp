@@ -53,6 +53,39 @@ fn write_conflicts_when_external_save_lands_after_verify() {
     fs::remove_dir_all(&dir).must();
 }
 
+/// The single-read flow behind `cell_edit`: the snapshot carries the
+/// CURRENT revision, and the recorded stamp guards the write against a save
+/// that lands after the read.
+#[test]
+fn stamped_read_records_the_current_revision_and_guards_the_write() {
+    let dir = temp_dir("stamped");
+    let path = dir.join("a.txt");
+    write(&path, "one").must();
+
+    let read_back = read_stamped(&path).must();
+    let current = read_back.snapshot.revision.clone();
+    assert_eq!(current, revision_of(b"one"));
+    record_stamp(&path, &read_back);
+    std::fs::write(&path, "external").must(); // external editor saves
+
+    let error = write(&path, "two").must_err();
+    match error {
+        Error::Conflict {
+            expected, current, ..
+        } => {
+            assert_eq!(
+                expected,
+                revision_of(b"one"),
+                "the stamp is the read revision"
+            );
+            assert_eq!(current, revision_of(b"external"));
+        }
+        other => fail(format!("expected conflict, got {other:?}")),
+    }
+    assert_eq!(std::fs::read_to_string(&path).must(), "external");
+    fs::remove_dir_all(&dir).must();
+}
+
 #[test]
 fn write_proceeds_when_external_save_keeps_content_identical() {
     let dir = temp_dir("recheck-same");

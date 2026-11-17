@@ -100,6 +100,18 @@ pub(crate) fn resolve_index(cells: &[Cell], reference: &CellRef) -> Result<usize
     }
 }
 
+/// Whether `reference` reached `index` through a stable identifier: a
+/// Jupyter cell id or a marimo cell name. A numeric string that fell back to
+/// an index is positional, because no id or name matched it.
+pub(crate) fn is_stable_ref(cells: &[Cell], reference: &CellRef, index: usize) -> bool {
+    match reference {
+        CellRef::Index(_) => false,
+        CellRef::Name(name) => cells.get(index).is_some_and(|cell| {
+            cell.id() == Some(name.as_str()) || cell.marimo_name() == Some(name.as_str())
+        }),
+    }
+}
+
 fn resolve_signed_index(cells: &[Cell], index: isize, label: String) -> Result<usize, Error> {
     let resolved = if index < 0 {
         cells.len() as isize + index
@@ -222,6 +234,28 @@ mod tests {
         assert_eq!(resolve_index(&cells, &CellRef::Name("2".into())).must(), 2);
         assert_eq!(resolve_index(&cells, &CellRef::Name("-1".into())).must(), 2);
         assert!(resolve_index(&cells, &CellRef::Name("3".into())).is_err());
+    }
+
+    #[test]
+    fn stable_references_are_ids_and_names_only() {
+        let cells = vec![
+            cell(Some("abc123"), None),
+            cell(None, Some("train_model")),
+            cell(None, None),
+        ];
+        assert!(!is_stable_ref(&cells, &CellRef::Index(0), 0));
+        assert!(is_stable_ref(&cells, &CellRef::Name("abc123".into()), 0));
+        assert!(is_stable_ref(
+            &cells,
+            &CellRef::Name("train_model".into()),
+            1
+        ));
+        // A numeric string that resolves through the index fallback is
+        // positional, even though the reference is a Name.
+        assert!(!is_stable_ref(&cells, &CellRef::Name("2".into()), 2));
+        // A numeric string that really is an id stays stable.
+        let numeric_id = vec![cell(Some("2"), None)];
+        assert!(is_stable_ref(&numeric_id, &CellRef::Name("2".into()), 0));
     }
 
     #[test]

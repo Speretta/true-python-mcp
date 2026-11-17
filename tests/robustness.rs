@@ -143,8 +143,10 @@ fn two_processes_conflict_is_detected() {
     // Phase 1: sequential stale-revision refusal across processes.
     std::fs::write(&path, fixture_notebook(&["value = 1\n"])).must();
     let revision = tpmcp::fs::read(&path).must().revision;
-    let mut p1 = Server::start(BIN, &[]);
-    let mut p2 = Server::start(BIN, &[]);
+    // Strict mode keeps this cross-process test on the exact-revision
+    // contract; the default rebase path is covered in cell_edit_rebase.rs.
+    let mut p1 = Server::start(BIN, &["--on-stale=conflict"]);
+    let mut p2 = Server::start(BIN, &["--on-stale=conflict"]);
     let (err, text, _) = p1.call(
         "cell_edit",
         json!({"path": path, "cell": 0, "old_string": "value = 1",
@@ -169,10 +171,10 @@ fn two_processes_conflict_is_detected() {
     std::fs::create_dir_all(&gate).must();
     let mut p1 = Server::start_with_env(
         BIN,
-        &[],
+        &["--on-stale=conflict"],
         &[("TPMCP_TEST_RENAME_GATE", gate.to_str().must())],
     );
-    let mut p2 = Server::start(BIN, &[]);
+    let mut p2 = Server::start(BIN, &["--on-stale=conflict"]);
 
     let p1_call = p1.send_call(
         "cell_edit",
@@ -201,7 +203,10 @@ fn two_processes_conflict_is_detected() {
     let (err2, text2, sc2) = p2.recv_call(p2_call);
     assert!(!err1, "P1 must land: {text1}");
     assert!(err2, "P2 must be refused: {text2}");
-    assert_eq!(sc2["error"], "conflict", "{sc2}");
+    // The anchor check runs before the stale-revision policy, and P1 already
+    // replaced the text P2 was looking for, so the refusal names the anchor.
+    // The property under test is unchanged: P2 never renames.
+    assert_eq!(sc2["error"], "anchor_not_found", "{sc2}");
     // Exactly one edit landed: P1's.
     let raw = std::fs::read_to_string(&path).must();
     assert!(raw.contains("value = 2"), "P1's edit must land: {raw}");
@@ -304,7 +309,9 @@ fn concurrent_pipelined_calls_same_file_exactly_one_wins() {
 
     assert_ne!(err1, err2, "exactly one edit must win: {text1} / {text2}");
     let loser = if err1 { &sc1 } else { &sc2 };
-    assert_eq!(loser["error"], "conflict", "{loser}");
+    // The winner changed the only occurrence, so the loser's anchor is gone:
+    // an anchor_not_found refusal, never a second application.
+    assert_eq!(loser["error"], "anchor_not_found", "{loser}");
     let raw = std::fs::read_to_string(&path).must();
     let winner = if err1 { "value = 2" } else { "value = 1" };
     assert!(raw.contains(winner), "winner's edit must be on disk: {raw}");

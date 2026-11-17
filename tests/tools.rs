@@ -164,10 +164,11 @@ fn notebook_lifecycle() {
     );
     let _ = revision_of(&text);
 
-    // conflict: stale revision is rejected with a helpful error
+    // conflict: stale revision is rejected with a helpful error.
+    // cell_set_source keeps the exact-revision contract (cell_edit may rebase).
     let (err, text, sc) = server.call(
-        "cell_edit",
-        json!({"path": path, "cell": 0, "old_string": "y", "new_string": "z",
+        "cell_set_source",
+        json!({"path": path, "cell": 0, "source": "z = 1\n",
                "revision": "0000000000000000"}),
     );
     assert!(err, "stale revision must be rejected");

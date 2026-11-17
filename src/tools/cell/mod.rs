@@ -1,6 +1,8 @@
-//! Cell-level editing tools. Every tool runs under the per-path lock,
-//! requires the current revision, and returns the new revision so edits can
-//! be chained without re-reading.
+//! Cell-level editing tools. Every tool runs under the per-path lock and
+//! returns the new revision so edits can be chained without re-reading.
+//! `cell_edit` may rebase a stale revision onto the current file when the
+//! cell is addressed by a stable id/name and the text anchor still matches;
+//! every other tool requires the exact revision.
 //!
 //! Cells are addressed by index (negative counts from the end) or by a stable
 //! reference (the Jupyter id or the marimo cell name) through

@@ -5,6 +5,8 @@ use rmcp::{
     tool_handler,
 };
 
+use crate::tools::OnStale;
+
 /// Which optional tool families the server exposes.
 ///
 /// A fieldless enum, not a `file_tools: bool`: the call site reads as the
@@ -27,6 +29,9 @@ pub enum ToolSet {
 #[derive(Clone)]
 pub struct Tpmcp {
     tool_router: ToolRouter<Self>,
+    /// How `cell_edit` treats a stale revision. Every other mutating tool
+    /// keeps the exact-revision contract.
+    on_stale: OnStale,
 }
 
 impl Tpmcp {
@@ -35,6 +40,13 @@ impl Tpmcp {
     /// The file tools are off by default because coding hosts already ship
     /// native file tools; they exist for hosts without any.
     pub fn new(tools: ToolSet) -> Self {
+        Self::with_on_stale(tools, OnStale::default())
+    }
+
+    /// Build the server with an explicit stale-revision policy for
+    /// `cell_edit`; the binary resolves it from `--on-stale` and
+    /// `TPMCP_ON_STALE`.
+    pub fn with_on_stale(tools: ToolSet, on_stale: OnStale) -> Self {
         let mut router = Tpmcp::notebook_router()
             + Tpmcp::cell_router()
             + Tpmcp::analysis_router()
@@ -45,7 +57,13 @@ impl Tpmcp {
         }
         Self {
             tool_router: router,
+            on_stale,
         }
+    }
+
+    /// The configured stale-revision policy for `cell_edit`.
+    pub(crate) fn on_stale(&self) -> OnStale {
+        self.on_stale
     }
 }
 

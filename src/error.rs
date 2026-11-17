@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use rmcp::handler::server::tool::IntoCallToolResult;
 use rmcp::model::{CallToolResponse, CallToolResult, ContentBlock, ErrorData};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use thiserror::Error as ThisError;
 
 /// Everything that can go wrong inside a tpmcp tool call.
@@ -31,6 +31,86 @@ pub enum Error {
         path.display()
     )]
     Conflict {
+        path: PathBuf,
+        expected: String,
+        current: String,
+    },
+
+    /// `cell_edit` found no `old_string` in the resolved cell. The message
+    /// carries both the anchor diagnosis and the revision facts.
+    #[error(
+        "old_string not found in cell {cell}{detail}\n{}",
+        revision_note(*stale, expected, current)
+    )]
+    AnchorNotFound {
+        path: PathBuf,
+        cell: usize,
+        /// The mode's note and numbered preview, starting with a newline.
+        detail: String,
+        expected: String,
+        current: String,
+        /// Whether the caller's revision was stale. Shapes the trailing
+        /// re-read advice, not the kind.
+        stale: bool,
+    },
+
+    /// `cell_edit` found more than one occurrence and `replace_all` was not
+    /// set.
+    #[error(
+        "old_string occurs {occurrences} times in cell {cell}; add more context or set \
+         replace_all=true\n{}",
+        revision_note(*stale, expected, current)
+    )]
+    AnchorAmbiguous {
+        path: PathBuf,
+        cell: usize,
+        occurrences: usize,
+        expected: String,
+        current: String,
+        stale: bool,
+    },
+
+    /// A stale `cell_edit` was addressed by index. The anchor still matches,
+    /// but a racing index may now name a different cell, so the edit is
+    /// refused rather than applied to the wrong place.
+    #[error(
+        "rebase needs a stable cell reference: the file changed since your read \
+         ({expected} → {current}) and cell {cell} is an index, so it may now point at a \
+         different cell. Your old_string still matches, so the edit was not applied. Retry \
+         with the cell's Jupyter id or marimo name; if the notebook has no cell ids, re-read \
+         and retry with the current revision. A single call that is not racing another \
+         writer may still use an index."
+    )]
+    RebaseNeedsStableRef {
+        path: PathBuf,
+        cell: usize,
+        expected: String,
+        current: String,
+    },
+
+    /// A stale `cell_edit` with `replace_all` set: the match count may have
+    /// changed, so rebasing would apply the replacement to a different set of
+    /// occurrences.
+    #[error(
+        "rebase cannot apply replace_all: the file changed since your read and the match \
+         count may differ. Retry with a unique old_string (no replace_all)."
+    )]
+    RebaseUnsafeReplaceAll {
+        path: PathBuf,
+        expected: String,
+        current: String,
+    },
+
+    /// A stale `cell_edit` with `on_stale=conflict`: the anchor still matches
+    /// but the strict policy leaves the retry to the caller. Kind `conflict`,
+    /// so a wire client sees the same classification as every other refused
+    /// stale write.
+    #[error(
+        "the file changed since your read (expected {expected}, current {current}) and \
+         old_string still matches; the edit was not applied because stale edits are refused \
+         (on_stale=conflict). Re-read the cell and retry with the current revision."
+    )]
+    StaleEditRefused {
         path: PathBuf,
         expected: String,
         current: String,
@@ -106,6 +186,23 @@ pub enum Error {
     },
 }
 
+/// The trailing revision sentence shared by the anchor errors. A stale
+/// revision gets the facts plus a re-read instruction; a current revision
+/// gets the reminder that the anchor, not the revision, is the problem.
+fn revision_note(stale: bool, expected: &str, current: &str) -> String {
+    if stale {
+        format!(
+            "the file changed since your read (expected {expected}, current {current}); \
+             re-read the cell and retry."
+        )
+    } else {
+        format!(
+            "the file is still at the revision you supplied ({current}); check old_string \
+             and retry."
+        )
+    }
+}
+
 fn path_suffix(path: Option<&PathBuf>) -> String {
     match path {
         Some(path) => format!(" for {}", path.display()),
@@ -156,7 +253,11 @@ impl Error {
         match self {
             Self::NotFound { .. } => "not_found",
             Self::AlreadyExists { .. } => "already_exists",
-            Self::Conflict { .. } => "conflict",
+            Self::Conflict { .. } | Self::StaleEditRefused { .. } => "conflict",
+            Self::AnchorNotFound { .. } => "anchor_not_found",
+            Self::AnchorAmbiguous { .. } => "anchor_ambiguous",
+            Self::RebaseNeedsStableRef { .. } => "rebase_needs_stable_ref",
+            Self::RebaseUnsafeReplaceAll { .. } => "rebase_unsafe_replace_all",
             Self::InvalidRevision { .. } => "invalid_revision",
             Self::ForeignRevision { .. } => "foreign_revision",
             Self::Retargeted { .. } => "retargeted",
@@ -184,6 +285,66 @@ impl Error {
                 obj.insert("path".into(), Value::String(path.display().to_string()));
                 obj.insert("expected_revision".into(), Value::String(expected.clone()));
                 obj.insert("current_revision".into(), Value::String(current.clone()));
+            }
+            Self::StaleEditRefused {
+                path,
+                expected,
+                current,
+            } => {
+                obj.insert("path".into(), Value::String(path.display().to_string()));
+                obj.insert("expected_revision".into(), Value::String(expected.clone()));
+                obj.insert("current_revision".into(), Value::String(current.clone()));
+                obj.insert("rebase_refused".into(), Value::String("disabled".into()));
+            }
+            Self::AnchorNotFound {
+                path,
+                cell,
+                expected,
+                current,
+                ..
+            } => {
+                obj.insert("path".into(), Value::String(path.display().to_string()));
+                obj.insert("cell".into(), json!(*cell));
+                obj.insert("anchor_status".into(), Value::String("not_found".into()));
+                obj.insert("expected_revision".into(), Value::String(expected.clone()));
+                obj.insert("current_revision".into(), Value::String(current.clone()));
+            }
+            Self::AnchorAmbiguous {
+                path,
+                cell,
+                occurrences,
+                expected,
+                current,
+                ..
+            } => {
+                obj.insert("path".into(), Value::String(path.display().to_string()));
+                obj.insert("cell".into(), json!(*cell));
+                obj.insert("anchor_status".into(), Value::String("ambiguous".into()));
+                obj.insert("occurrences".into(), json!(*occurrences));
+                obj.insert("expected_revision".into(), Value::String(expected.clone()));
+                obj.insert("current_revision".into(), Value::String(current.clone()));
+            }
+            Self::RebaseNeedsStableRef {
+                path,
+                cell,
+                expected,
+                current,
+            } => {
+                obj.insert("path".into(), Value::String(path.display().to_string()));
+                obj.insert("cell".into(), json!(*cell));
+                obj.insert("expected_revision".into(), Value::String(expected.clone()));
+                obj.insert("current_revision".into(), Value::String(current.clone()));
+                obj.insert("rebase_refused".into(), Value::String("index_ref".into()));
+            }
+            Self::RebaseUnsafeReplaceAll {
+                path,
+                expected,
+                current,
+            } => {
+                obj.insert("path".into(), Value::String(path.display().to_string()));
+                obj.insert("expected_revision".into(), Value::String(expected.clone()));
+                obj.insert("current_revision".into(), Value::String(current.clone()));
+                obj.insert("rebase_refused".into(), Value::String("replace_all".into()));
             }
             Self::Retargeted { path, was, now } => {
                 obj.insert("path".into(), Value::String(path.display().to_string()));

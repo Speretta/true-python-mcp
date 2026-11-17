@@ -18,6 +18,7 @@ pub mod ty;
 mod shared;
 
 pub use shared::{
-    CellType, EditMode, EditOptions, apply_edit, blocking, check_cell_index, mutation_result,
-    read_notebook, resolve_text_or_file, respond, with_notebook,
+    Anchor, CellType, EditMode, EditOptions, OnStale, apply_edit, blocking, check_cell_index,
+    check_edit_request, classify_anchor, mutation_result, read_notebook, replace_anchor,
+    resolve_text_or_file, respond, with_notebook,
 };

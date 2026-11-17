@@ -2,6 +2,7 @@ use anyhow::Context;
 use clap::Parser;
 use rmcp::{ServiceExt, transport::stdio};
 use tpmcp::server::{ToolSet, Tpmcp};
+use tpmcp::tools::OnStale;
 
 /// Python and Jupyter notebook MCP server.
 #[derive(Parser)]
@@ -13,6 +14,12 @@ struct Cli {
     /// file tools.
     #[arg(long)]
     file_tools: bool,
+    /// Refuse a cell_edit whose revision is stale instead of rebasing it
+    /// onto the current file when the cell is addressed by id/name and the
+    /// anchor still matches. Default: rebase. Hidden compatibility/audit
+    /// switch; TPMCP_ON_STALE=conflict sets the same mode.
+    #[arg(long, value_enum, hide = true)]
+    on_stale: Option<OnStale>,
 }
 
 // Single-threaded runtime: the stdio pump and tool routing share one worker,
@@ -38,7 +45,8 @@ async fn main() -> anyhow::Result<()> {
     } else {
         ToolSet::Notebook
     };
-    let service = Tpmcp::new(tools)
+    let on_stale = OnStale::resolve(cli.on_stale).map_err(anyhow::Error::msg)?;
+    let service = Tpmcp::with_on_stale(tools, on_stale)
         .serve(stdio())
         .await
         .context("failed to start MCP server on stdio")?;

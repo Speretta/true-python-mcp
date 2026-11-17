@@ -127,7 +127,7 @@ and preserves its text.
 | `notebook_read` | Shows the cells of a notebook: as an outline, with line numbers, or with outputs; validation and lint findings can ride along. A file that is not a notebook (a `.md` export, a corrupt `.ipynb`) comes back as raw numbered text under a fallback marker instead of an error. |
 | `notebook_search` | Finds cells without reading the notebook: a text in cell sources and/or stored outputs, or just the cells that failed when the notebook ran, with the error and a capped traceback. |
 | `notebook_create` | Creates a new notebook (`.ipynb` or marimo `.py`), or converts an existing one (`from_path`; `.md` exports to markdown). With `source_revision` it relocates a same-format notebook byte-for-byte and deletes the source; a conversion to another format keeps the source because the bytes differ. |
-| `cell_edit` | Replaces a piece of text inside one cell. |
+| `cell_edit` | Replaces a piece of text inside one cell. If the revision is stale but `old_string` still matches and the cell is addressed by its Jupyter id or marimo name, the edit is rebased onto the current file (`rebased: true`); an index ref is refused, because a racing index may point at a different cell. Repeating an applied edit answers `already_applied` without writing. |
 | `cell_set_source` | Replaces a whole cell, or a line range in it. |
 | `cell_insert` | Adds a new cell (a fresh id and empty outputs/metadata); use `cell_move` to move an existing cell with its identity intact. |
 | `cell_delete` | Deletes cells permanently. The JSON answer returns the full restore payload: source plus id, metadata, outputs, execution_count and attachments (marimo: kind/name). The markdown answer renders the source, id, execution count, an outputs summary and the metadata object (or its keys when large). |
@@ -192,6 +192,39 @@ One opt-in exception: `file_copy`, `file_move` and `file_delete` take the
 revision optionally. Without it they overwrite `dest` unconditionally (like
 `cp`/`mv`) or delete unconditionally (like `rm`) and are marked destructive;
 with it, they follow the same refusal rule as every other write.
+
+`cell_edit` is the one write that can recover from a stale revision. It takes
+one read of the file, compares the revision, parses the notebook, and checks
+`old_string` in that same snapshot. Nothing is written when a check fails, and
+the default `on_stale = rebase` decides by three facts: the revision, the
+anchor, and the cell reference.
+
+- Stale revision, `old_string` still matches once, cell addressed by its
+  Jupyter id or marimo name: the edit is applied onto the current file. The
+  answer carries `rebased: true` with `base_revision` and
+  `previous_revision`.
+- Stale revision, cell addressed by an index: `rebase_needs_stable_ref`. A
+  racing index may now point at a different cell, so the edit is not applied.
+  Re-read and retry by id or name; if the notebook has no cell ids, re-read
+  and retry with the current revision. A single sequential call whose
+  revision matches may still use an index.
+- Stale revision with `replace_all`: `rebase_unsafe_replace_all`, because the
+  match count may have changed.
+- `old_string` missing or repeated: `anchor_not_found` / `anchor_ambiguous`.
+  The message names both revisions and the current cell text. A fresh
+  revision with a missing anchor is also `anchor_not_found`.
+- Stale revision, `old_string` gone but `new_string` already present:
+  `already_applied: true`, with no write and no revision change. A fresh
+  revision is never treated as already applied: the caller's snapshot is the
+  current file, so a missing anchor is a real miss.
+
+For an audit or a comparison run, `--on-stale=conflict` (or
+`TPMCP_ON_STALE=conflict`) refuses any stale edit whose `old_string` still
+matches, with the `conflict` kind and both revision fields. The anchor checks
+run first, so a missing or repeated `old_string` keeps `anchor_not_found` /
+`anchor_ambiguous`, and a stale repeat still answers `already_applied`
+without a write. Every other mutating tool always requires the exact
+revision.
 
 When tpmcp runs beside a shell, shell `mv` is allowed; use tpmcp for
 structured notebook and JSON edits, because editing those files as text loses

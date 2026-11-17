@@ -290,9 +290,11 @@ fn conflict_errors_name_the_path_current_revision_and_retry() {
     );
     assert!(!err, "{text}");
 
+    // cell_set_source carries the exact-revision contract without cell_edit's
+    // rebase, so the plain conflict message is the one under test here.
     let (err, text, sc) = server.call(
-        "cell_edit",
-        json!({"path": path, "cell": 0, "old_string": "x", "new_string": "y",
+        "cell_set_source",
+        json!({"path": path, "cell": 0, "source": "y = 2\n",
                "revision": "b3:0000000000000000", "format": "json"}),
     );
     assert!(err, "a stale revision must be refused: {text}");
