@@ -6,7 +6,7 @@ use rmcp::{tool, tool_router};
 use serde_json::{Value, json};
 
 use crate::error::Error;
-use crate::notebook::Notebook;
+use crate::notebook::{Notebook, name_hazard};
 use crate::server::Tpmcp;
 use crate::tools::{blocking, mutation_result, with_notebook_if_changed};
 
@@ -118,6 +118,16 @@ impl Tpmcp {
             if let Some(note) = &name_note {
                 notes.push(note.clone());
             }
+            // A name the old payload carries can be a module binding or a
+            // keyword after normalization; the file loads only in the first
+            // sense, so the consequence is part of the answer.
+            let name_warning = match (&payload_name, &restored_name) {
+                (Some(raw), Some(stored)) => name_hazard(raw, stored),
+                _ => None,
+            };
+            if let Some(warning) = &name_warning {
+                notes.push(warning.clone());
+            }
             if outcome.already_present {
                 let id = outcome
                     .id
@@ -197,6 +207,9 @@ impl Tpmcp {
                     }
                     if let Some(note) = &name_note {
                         payload["name_note"] = json!(note);
+                    }
+                    if let Some(warning) = &name_warning {
+                        payload["name_warning"] = json!(warning);
                     }
                     payload
                 },

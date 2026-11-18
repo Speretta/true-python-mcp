@@ -8,6 +8,8 @@ use crate::notebook::Cell;
 mod edit;
 mod notebook;
 
+pub(crate) use edit::name_hazard;
+
 use super::create;
 use super::parse;
 use super::parse::{indent, markdown, trailing_return};

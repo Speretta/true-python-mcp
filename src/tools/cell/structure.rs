@@ -378,28 +378,37 @@ impl Tpmcp {
         Parameters(args): Parameters<CellDuplicateArgs>,
     ) -> Result<CallToolResult, Error> {
         blocking(move || {
-            let ((source, cell_type, name, outcome), new_revision) =
+            let ((source, cell_type, source_name, name, outcome), new_revision) =
                 with_notebook(&args.path, &args.revision, |notebook| {
                     let source = resolve_index(notebook.cells(), &args.cell)?;
                     let cell_type = notebook.cells()[source].cell_type.clone();
+                    let source_name = notebook.cells()[source].marimo_name().map(str::to_string);
                     let outcome = notebook.duplicate_cell(source, args.with_outputs)?;
-                    // The copy keeps the cell's name. Two cells under one
+                    // A copy keeps the name when it can: two cells under one
                     // name make a valid file with an ambiguous reference, so
-                    // the answer says so instead of leaving the caller to
-                    // discover it on the next address-by-name call.
+                    // the answer says so. A legacy name the model had to drop
+                    // (a module binding, or a name a def line cannot carry)
+                    // comes back anonymous; the answer names the drop instead.
                     let name = notebook.cells()[outcome.index]
                         .marimo_name()
                         .map(str::to_string);
-                    Ok((source, cell_type, name, outcome))
+                    Ok((source, cell_type, source_name, name, outcome))
                 })?;
-            let name_warning = name.as_deref().map(|name| {
-                format!(
+            let dropped_name = source_name.filter(|_| name.is_none());
+            let name_warning = match (&name, &dropped_name) {
+                (Some(name), None) => Some(format!(
                     "the copy kept the name `{name}`: cells {source} and {} share the name \
                      `{name}`, so addressing by that name is ambiguous (cell_edit by name fails) \
                      until you rename one with cell_update.name",
                     outcome.index
-                )
-            });
+                )),
+                (None, Some(dropped)) => Some(format!(
+                    "the copy cannot keep the name `{dropped}` (a marimo module binding or a name \
+                     that does not form a valid Python identifier), so the copy is anonymous \
+                     (`def _`); rename it with cell_update.name"
+                )),
+                _ => None,
+            };
             Ok(mutation_result(
                 args.format,
                 format!(
@@ -426,6 +435,7 @@ impl Tpmcp {
                         "id": outcome.id,
                         "outputs_copied": args.with_outputs,
                         "name": name,
+                        "name_dropped": dropped_name,
                     });
                     if let Some(warning) = &name_warning {
                         value["warning"] = json!(warning);

@@ -22,7 +22,7 @@ pub use jupyter::JupyterNotebook;
 pub use jupyter::TypeDrop;
 pub(crate) use jupyter::{CellMap, MimePart, OutputView};
 pub use marimo::parse::is_marimo;
-pub(crate) use marimo::{LintPolicy, Verdict};
+pub(crate) use marimo::{LintPolicy, Verdict, name_hazard};
 pub use marimo::{MARIMO_VERSION, MarimoNotebook};
 pub use model::check_index;
 pub use model::{Cell, Finding, Format, Notebook, Severity, SourceText, format_from_extension};

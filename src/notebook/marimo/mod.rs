@@ -30,4 +30,5 @@ pub(crate) use convert::jupyter_source;
 pub use create::MARIMO_VERSION;
 pub(crate) use lint::{LintPolicy, Verdict};
 pub use model::MarimoNotebook;
+pub(crate) use model::name_hazard;
 use model::{CellMeta, Kind, MdInfo, Segment};

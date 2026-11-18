@@ -41,8 +41,8 @@ fn check_new_cell_name(name: &str) -> Result<(), Error> {
     }
     if name.starts_with("__") {
         return Err(Error::invalid_input(format!(
-            "cell name {name:?} starts with `__`: tpmcp does not create dunder cell names; \
-             pick a name that does not start with `__`"
+            "cell name {name:?} starts with `__`: this call accepts no dunder name; restore a \
+             deleted cell to keep one"
         )));
     }
     if RESERVED_CELL_NAMES.contains(&name) {
@@ -100,6 +100,43 @@ pub(super) fn restore_cell_name(name: &str) -> Result<Option<RestoredName>, Erro
     Ok(Some(RestoredName { header, stored }))
 }
 
+/// Why a restored cell's name is hazardous, and what follows. A reserved
+/// module binding shadows `app`, `marimo` or `setup`, so a later `@app.cell`
+/// (or the run guard) raises at load. A name whose NFKC form cannot be a
+/// definition (a full-width `ｃｌａｓｓ` stores the keyword `class`) can only
+/// be written with the payload's spelling, so a tool that rewrites the `def`
+/// line would produce unparseable Python. `None` for a normal name.
+pub(crate) fn name_hazard(raw: &str, stored: &str) -> Option<String> {
+    if RESERVED_CELL_NAMES.contains(&stored) {
+        return Some(format!(
+            "the payload's name `{stored}` is a marimo module binding; the restored cell shadows \
+             it, so a later @app.cell (or the run guard) raises at load. Rename the cell \
+             (cell_update.name) if the file must run"
+        ));
+    }
+    if ruff_python_stdlib::identifiers::is_identifier(stored) {
+        return None;
+    }
+    let kind = if ruff_python_stdlib::keyword::is_keyword(stored) {
+        "a Python keyword"
+    } else {
+        "not a valid Python identifier"
+    };
+    Some(format!(
+        "the payload's name {raw:?} normalizes to `{stored}`, {kind}, so the def line keeps the \
+         payload's spelling. cell_duplicate drops the name on a copy; rename the cell before \
+         rewriting its def line"
+    ))
+}
+
+/// Whether a name may be copied onto a second cell. A marimo module binding
+/// would shadow `app`/`marimo`/`setup` (and a later `@app.cell` then raises),
+/// and a name whose normalized form is not a valid identifier cannot be
+/// written as a `def` line. Such a copy is made anonymous instead.
+fn copyable_cell_name(name: &str) -> bool {
+    !RESERVED_CELL_NAMES.contains(&name) && ruff_python_stdlib::identifiers::is_identifier(name)
+}
+
 /// The parser's definition check shared by both name paths: an identifier and
 /// not a keyword. `is_identifier` rejects Python's keywords too, which covers
 /// `None`, `True` and `False`: `def None():` is a syntax error.
@@ -129,7 +166,11 @@ impl MarimoNotebook {
     /// from the source and keeps the original's header (its `def name(...)`
     /// wrapper, with parameters the copy's refs still justify) and the return
     /// the source carries: a return-only cell is nothing but that header and
-    /// its return, so dropping either would duplicate an empty cell. A
+    /// its return, so dropping either would duplicate an empty cell. A name
+    /// that is a marimo module binding or that a `def` line cannot carry (a
+    /// restored full-width `ｃｌａｓｓ` stores `class`) is dropped from the
+    /// copy, so the copy is anonymous and the file never gains a def line
+    /// that shadows `app` or cannot parse. The answer reports the drop. A
     /// setup/function/class block is refused: duplicating its body would
     /// change what it is.
     pub(crate) fn duplicate_cell(
@@ -150,7 +191,13 @@ impl MarimoNotebook {
             )));
         }
         let source = self.cells[index].source_text().to_string();
-        let name = self.cells[index].marimo_name().map(str::to_string);
+        // A restored legacy name can be a module binding or a name a `def`
+        // line cannot carry; the copy is anonymous instead of writing a line
+        // that shadows `app` or cannot parse. The tool reports the drop.
+        let name = self.cells[index]
+            .marimo_name()
+            .filter(|name| copyable_cell_name(name))
+            .map(str::to_string);
         let (cell, meta) = if self.cells[index].is_markdown() {
             self.new_markdown_cell(&source, name.as_deref())
         } else {

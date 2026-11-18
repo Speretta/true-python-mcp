@@ -346,10 +346,7 @@ fn invalid_names_are_refused() {
     // `__meta` is a normal, addressable name in a hand-written file.
     let (err, text, _) = rename(&mut server, &path, &revision, json!(0), "__meta");
     assert!(err, "{text}");
-    assert!(
-        text.contains("tpmcp does not create dunder cell names"),
-        "{text}"
-    );
+    assert!(text.contains("this call accepts no dunder name"), "{text}");
     assert_eq!(
         std::fs::read_to_string(&path).must(),
         content,
@@ -833,6 +830,10 @@ fn legacy_restore_names_are_not_refused() {
     let (err, text, read) = server.call("notebook_read", json!({"path": path, "format": "json"}));
     assert!(!err, "{text}");
     assert_eq!(read["cells"][app]["name"], "app", "{read}");
+    let app_warning = sc["name_warning"].as_str().must();
+    assert!(app_warning.contains("marimo module binding"), "{sc}");
+    assert!(app_warning.contains("shadows"), "{sc}");
+    assert!(app_warning.contains("cell_update.name"), "{sc}");
     assert!(
         std::fs::read_to_string(&path).must().contains("def app():"),
         "{read}"
@@ -894,6 +895,12 @@ fn legacy_restore_names_are_not_refused() {
             .contains("was normalized to \"class\""),
         "{sc}"
     );
+    let keyword_warning = sc["name_warning"].as_str().must();
+    assert!(keyword_warning.contains("Python keyword"), "{sc}");
+    assert!(
+        keyword_warning.contains("cell_duplicate drops the name"),
+        "{sc}"
+    );
     let keyword = sc["cell"].as_u64().must() as usize;
     let (err, text, read) = server.call("notebook_read", json!({"path": path, "format": "json"}));
     assert!(!err, "{text}");
@@ -928,4 +935,60 @@ fn an_inline_def_body_cannot_be_renamed() {
         content,
         "the refusal must not write"
     );
+}
+
+/// N17: a legacy name a copy cannot carry is dropped on the copy instead of
+/// writing `def app()` (which shadows the app) or `def class()` (which cannot
+/// parse); the answer names the drop and the source keeps its name.
+#[test]
+fn duplicating_a_hazardous_name_keeps_the_copy_anonymous() {
+    let dir = temp_dir("marimo-name-copy-drop");
+
+    // A reserved module binding.
+    let content = marimo(&["@app.cell\ndef app():\n    x = 1\n    return (x,)"]);
+    let path = write(&dir, "reserved.py", &content);
+    let mut server = Server::start(BIN, &[]);
+    let revision = read_revision(&mut server, &path);
+    let (err, text, sc) = server.call(
+        "cell_duplicate",
+        json!({"path": path, "cell": 0, "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert!(sc["name"].is_null(), "{sc}");
+    assert_eq!(sc["name_dropped"], "app", "{sc}");
+    let warning = sc["warning"].as_str().must();
+    assert!(warning.contains("cannot keep the name `app`"), "{warning}");
+    assert!(warning.contains("anonymous"), "{warning}");
+    assert!(warning.contains("cell_update.name"), "{warning}");
+    let written = std::fs::read_to_string(&path).must();
+    assert_eq!(
+        written.matches("def app():").count(),
+        1,
+        "the copy must not write a second def app(): {written}"
+    );
+    assert!(written.contains("def _():"), "{written}");
+
+    // A restored compatibility spelling whose normalized form is a keyword.
+    let content = marimo(&["@app.cell\ndef ｃｌａｓｓ():\n    x = 1\n    return (x,)"]);
+    let path = write(&dir, "keyword.py", &content);
+    let revision = read_revision(&mut server, &path);
+    let (err, text, sc) = server.call(
+        "cell_duplicate",
+        json!({"path": path, "cell": 0, "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert!(sc["name"].is_null(), "{sc}");
+    assert_eq!(sc["name_dropped"], "class", "{sc}");
+    let warning = sc["warning"].as_str().must();
+    assert!(
+        warning.contains("cannot keep the name `class`"),
+        "{warning}"
+    );
+    let written = std::fs::read_to_string(&path).must();
+    assert!(
+        !written.contains("def class():"),
+        "the copy must never write an unparseable def class(): {written}"
+    );
+    assert_eq!(written.matches("def ｃｌａｓｓ(").count(), 1, "{written}");
+    assert!(written.contains("def _():"), "{written}");
 }
