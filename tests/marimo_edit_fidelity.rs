@@ -2,7 +2,9 @@
 //! PEP 723 header round-trips through edits, and the scanner keeps the
 //! header in recovery mode. Sibling of tests/marimo.rs.
 
-use tpmcp_test_support::{Must, ground_truth_python, marimo_fixture, run_python, synthetic_marimo};
+use tpmcp_test_support::{
+    Must, fail, ground_truth_python, marimo_fixture, run_python, synthetic_marimo, temp_dir,
+};
 
 use tpmcp::notebook::{Notebook, open};
 
@@ -154,4 +156,148 @@ fn pep723_header_survives_scan_mode() {
         serialized.contains("this is not valid python"),
         "broken cell preserved"
     );
+}
+
+/// Compile a serialized notebook with the system `python3`. `compile()`
+/// catches the header/body mismatch this file guards against: a body that
+/// keeps `await` after the header lost its `async` parses but fails here.
+/// Skips when python3 is absent, like the ground-truth helpers.
+fn assert_compiles(tag: &str, source: &str) {
+    let dir = temp_dir(&format!("marimo-header-compile-{tag}"));
+    let path = dir.join("edited.py");
+    std::fs::write(&path, source).must();
+    let output = std::process::Command::new("python3")
+        .args([
+            "-c",
+            "import sys; compile(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1], 'exec')",
+            path.to_str().must(),
+        ])
+        .output();
+    match output {
+        Ok(output) => assert!(
+            output.status.success(),
+            "python3 rejected the edited file: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("note: skipping python3 compile check (python3 absent)");
+        }
+        Err(error) => fail(format!("spawn python3: {error}")),
+    }
+}
+
+/// An edit that changes the free-variable set rebuilds only the parameter
+/// list: the decorator lines (arguments included), the def name, and every
+/// retained parameter's annotation and default survive; the new name joins
+/// bare and the dropped one leaves.
+#[test]
+fn footprint_change_preserves_decorators_annotations_and_defaults() {
+    let src = concat!(
+        "import marimo\n",
+        "\n",
+        "__generated_with = \"0.25.2\"\n",
+        "app = marimo.App()\n",
+        "\n",
+        "\n",
+        "@trace\n",
+        "@app.cell(column=1, disabled=True)\n",
+        "def total(x: int, gone, y: str = \"a\"):\n",
+        "    z = x + 1\n",
+        "    return\n",
+        "\n",
+        "\n",
+        "if __name__ == \"__main__\":\n",
+        "    app.run()\n",
+    );
+    let mut notebook = open(src).must();
+    notebook.set_source(0, "z = x + len(y) + w").must();
+    let serialized = notebook.serialize();
+    assert!(
+        serialized.contains(concat!(
+            "@trace\n",
+            "@app.cell(column=1, disabled=True)\n",
+            "def total(w, x: int, y: str = \"a\"):\n",
+        )),
+        "the header keeps decorators, name, annotations and defaults, adds the new \
+         parameter bare and drops the unused one: {serialized}"
+    );
+    assert!(
+        !serialized.contains("gone"),
+        "the dropped parameter disappears: {serialized}"
+    );
+    assert!(open(&serialized).is_ok(), "{serialized}");
+}
+
+/// The same surgery keeps `async def`: a `def` header would leave `await` in
+/// the body, which parses but does not compile.
+#[test]
+fn footprint_change_preserves_async_and_the_file_compiles() {
+    let src = concat!(
+        "import marimo\n",
+        "\n",
+        "__generated_with = \"0.25.2\"\n",
+        "app = marimo.App()\n",
+        "\n",
+        "\n",
+        "@app.cell\n",
+        "async def _(fetch):\n",
+        "    value = await fetch()\n",
+        "    return\n",
+        "\n",
+        "\n",
+        "if __name__ == \"__main__\":\n",
+        "    app.run()\n",
+    );
+    let mut notebook = open(src).must();
+    notebook
+        .set_source(0, "value = await fetch() + extra")
+        .must();
+    let serialized = notebook.serialize();
+    assert!(
+        serialized.contains("async def _(extra, fetch):\n"),
+        "the async keyword and the sorted parameter list survive: {serialized}"
+    );
+    assert!(open(&serialized).is_ok(), "{serialized}");
+    assert_compiles("async", &serialized);
+}
+
+/// An edit with the same defs and refs never reaches the header pass: the
+/// file changes in exactly the edited bytes.
+#[test]
+fn no_footprint_change_edit_is_byte_identical() {
+    let src = synthetic_marimo(&["x = 1"]);
+    let mut notebook = open(&src).must();
+    notebook.set_source(0, "x = 2").must();
+    assert_eq!(notebook.serialize(), src.replace("x = 1", "x = 2"));
+}
+
+/// When the sorted list would put a new bare parameter after a retained
+/// default, Python's own rule wins: the annotation stays and the default is
+/// dropped, so the file still compiles.
+#[test]
+fn new_parameter_after_a_default_keeps_the_file_valid() {
+    let src = concat!(
+        "import marimo\n",
+        "\n",
+        "__generated_with = \"0.25.2\"\n",
+        "app = marimo.App()\n",
+        "\n",
+        "\n",
+        "@app.cell\n",
+        "def _(a: int = 1):\n",
+        "    b = a + 1\n",
+        "    return\n",
+        "\n",
+        "\n",
+        "if __name__ == \"__main__\":\n",
+        "    app.run()\n",
+    );
+    let mut notebook = open(src).must();
+    notebook.set_source(0, "b = a + z").must();
+    let serialized = notebook.serialize();
+    assert!(
+        serialized.contains("def _(a: int, z):\n"),
+        "the default is dropped before the new bare parameter: {serialized}"
+    );
+    assert_compiles("default-order", &serialized);
 }

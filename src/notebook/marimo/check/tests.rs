@@ -44,6 +44,10 @@ fn signature_parsing() {
         parse_params("@app.cell\ndef _(a, b: int, c: tuple[int, str]):\n"),
         vec!["a", "b", "c"]
     );
+    assert_eq!(
+        parse_params("@app.cell\ndef _(a, b: int = 2, c=3):\n"),
+        vec!["a", "b", "c"]
+    );
     assert_eq!(parse_params("@app.cell\nasync def _(x):\n"), vec!["x"]);
 }
 

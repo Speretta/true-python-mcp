@@ -117,7 +117,10 @@ impl MarimoNotebook {
     /// refs that are not allowed (own defs, setup defs, toplevel names,
     /// unshadowed builtins), sorted, the same expectations check.rs reports
     /// drift against, so an edited cell never carries a stale-return or
-    /// stale-signature finding. Parsed-but-unedited cells serialize from their
+    /// stale-signature finding. The signature is rebuilt surgically (see
+    /// [`rebuild_header`]): decorator arguments, `async`, the def name, the
+    /// return annotation and every retained parameter's annotation and default
+    /// survive the edit. Parsed-but-unedited cells serialize from their
     /// captured bytes and are never touched, so roundtrips stay byte-exact.
     /// Very long name lists keep the one-line shape (marimo wraps them into
     /// multiline tuples and rewraps ours on its next save).
@@ -143,8 +146,7 @@ impl MarimoNotebook {
             meta.return_suffix = Some(return_statement(&meta.indent, &exported, blank_line));
             // A named app cell (`def foo():`) keeps its name through an edit
             // or a restore; only an anonymous cell uses marimo's `_` slot.
-            let name = header_def_name(&meta.header).unwrap_or("_");
-            meta.header = format!("@app.cell\ndef {name}({}):\n", params.join(", "));
+            meta.header = rebuild_header(&meta.header, &params);
         }
     }
 
@@ -316,8 +318,9 @@ fn marimo_cell(cell_type: &str, source: &str, name: Option<&str>) -> Cell {
 }
 
 /// The `def` name in a cell header, when it is not marimo's anonymous `_`.
-/// `canonicalize_edited_cells` uses it so an edit or restore never renames a
-/// named cell.
+/// [`rebuild_header`] keeps a parseable header's name in place; this helper
+/// names the cell when the header cannot be parsed and the header must be
+/// regenerated from scratch.
 fn header_def_name(header: &str) -> Option<&str> {
     header.lines().find_map(|line| {
         let line = line.trim_start();
@@ -327,6 +330,120 @@ fn header_def_name(header: &str) -> Option<&str> {
         let name = rest.split('(').next()?.trim();
         (!name.is_empty() && name != "_").then_some(name)
     })
+}
+
+/// One header parameter whose text survives a footprint change, split so its
+/// default can be dropped when Python would reject it.
+struct RetainedParam {
+    name: String,
+    /// `name: annotation`, without the `= default` tail.
+    without_default: String,
+    /// The parameter exactly as the header wrote it.
+    full: String,
+    has_default: bool,
+}
+
+/// A parameter of the rebuilt list: a retained header parameter or a new bare
+/// name, plus whether its emitted text ends with a default.
+struct EmittedParam<'a> {
+    name: &'a str,
+    retained: Option<usize>,
+    has_default: bool,
+}
+
+/// Rebuild an app-cell header with `params` as its parameter list, keeping
+/// everything an edit must not lose: the decorator lines (including
+/// `@app.cell(...)` arguments), the `async` keyword, the def name, the return
+/// annotation, and each retained parameter's annotation and default verbatim.
+/// New names join bare and dropped names disappear; the list keeps the
+/// caller's (sorted) order, the one `check.rs` compares against.
+///
+/// Python rejects a non-default parameter after a defaulted one, and sorting
+/// can put a new bare name before a retained default, so that default is
+/// dropped and its annotation kept: a file that compiles beats a verbatim
+/// default. A header that does not parse falls back to the from-scratch shape
+/// (headers tpmcp writes always parse).
+fn rebuild_header(header: &str, params: &[&str]) -> String {
+    // The captured header is decorators plus a `def` line with no body: give
+    // it a throwaway one so the parser accepts it. Every offset before the
+    // appended text is the header's own.
+    let mut probe = String::with_capacity(header.len() + "    pass\n".len());
+    probe.push_str(header);
+    probe.push_str("    pass\n");
+
+    let Ok(parsed) = parse_module(&probe) else {
+        return generated_header(header, params);
+    };
+    let signature = parsed.syntax().body.last().and_then(|stmt| match stmt {
+        Stmt::FunctionDef(func) => Some((
+            func.parameters.range,
+            func.parameters
+                .iter_non_variadic_params()
+                .map(|parameter| RetainedParam {
+                    name: parameter.name().to_string(),
+                    without_default: probe[parameter.parameter.range.start().to_usize()
+                        ..parameter.parameter.range.end().to_usize()]
+                        .to_string(),
+                    full: probe
+                        [parameter.range.start().to_usize()..parameter.range.end().to_usize()]
+                        .to_string(),
+                    has_default: parameter.default.is_some(),
+                })
+                .collect::<Vec<_>>(),
+        )),
+        _ => None,
+    });
+    guarded_drop(parsed, probe.len());
+    let Some((range, retained)) = signature else {
+        return generated_header(header, params);
+    };
+    let (start, end) = (range.start().to_usize(), range.end().to_usize());
+    if start > end || end > header.len() {
+        return generated_header(header, params);
+    }
+
+    let mut emitted: Vec<EmittedParam<'_>> = params
+        .iter()
+        .copied()
+        .map(|name| {
+            let matched = retained
+                .iter()
+                .position(|parameter| parameter.name.as_str() == name);
+            EmittedParam {
+                name,
+                retained: matched,
+                has_default: matched.is_some_and(|index| retained[index].has_default),
+            }
+        })
+        .collect();
+    if let Some(last_bare) = emitted.iter().rposition(|param| !param.has_default) {
+        for param in &mut emitted[..last_bare] {
+            param.has_default = false;
+        }
+    }
+    let list: Vec<&str> = emitted
+        .iter()
+        .map(|param| match param.retained {
+            Some(index) if param.has_default => retained[index].full.as_str(),
+            Some(index) => retained[index].without_default.as_str(),
+            None => param.name,
+        })
+        .collect();
+
+    let mut rebuilt = String::with_capacity(header.len() + list.len() * 2);
+    rebuilt.push_str(&header[..start]);
+    rebuilt.push('(');
+    rebuilt.push_str(&list.join(", "));
+    rebuilt.push(')');
+    rebuilt.push_str(&header[end..]);
+    rebuilt
+}
+
+/// The from-scratch header canonicalization wrote before the surgical rebuild,
+/// kept for a header that does not parse as Python.
+fn generated_header(header: &str, params: &[&str]) -> String {
+    let name = header_def_name(header).unwrap_or("_");
+    format!("@app.cell\ndef {name}({}):\n", params.join(", "))
 }
 
 /// Whether marimo's serializer separates the trailing `return` with a blank

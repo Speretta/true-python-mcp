@@ -28,7 +28,10 @@ pub(crate) fn parse_return(suffix: &str) -> Vec<String> {
         .collect()
 }
 
-/// Parameter names of a `def _(a, b: int):` signature line.
+/// Parameter names of a `def _(a, b: int):` signature line. A parameter is
+/// `name`, optionally followed by `: annotation` and `= default`; the name
+/// ends at the first marker, so an unannotated default does not leak into the
+/// comparison against marimo's generated signature.
 pub(crate) fn parse_params(header: &str) -> Vec<String> {
     let Some(line) = header.lines().find(|line| {
         let trimmed = line.trim_start();
@@ -47,7 +50,15 @@ pub(crate) fn parse_params(header: &str) -> Vec<String> {
     }
     split_top_level(&line[open + 1..close])
         .into_iter()
-        .map(|part| part.split(':').next().unwrap_or("").trim())
+        .map(|part| {
+            part.split(':')
+                .next()
+                .unwrap_or("")
+                .split('=')
+                .next()
+                .unwrap_or("")
+                .trim()
+        })
         .filter(|part| !part.is_empty())
         .map(str::to_string)
         .collect()
