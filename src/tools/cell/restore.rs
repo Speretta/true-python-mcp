@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::error::Error;
 use crate::notebook::Notebook;
 use crate::server::Tpmcp;
-use crate::tools::{blocking, mutation_result, with_notebook};
+use crate::tools::{blocking, mutation_result, with_notebook, with_notebook_if_changed};
 
 use super::request::{CellRestoreArgs, CellUpdateArgs, resolve_indices};
 
@@ -38,11 +38,17 @@ impl Tpmcp {
         &self,
         Parameters(args): Parameters<CellRestoreArgs>,
     ) -> Result<CallToolResult, Error> {
+        // A payload that is not a cell_delete entry is refused before the file
+        // is opened: the answer names the offending fields and the file (and
+        // its revision) cannot change.
+        if let Some(message) = args.payload_error() {
+            return Err(Error::invalid_input(message));
+        }
         blocking(move || {
             let requested = args.index.unwrap_or(args.cell.index);
             let cell_type = args.cell.cell_type.as_str();
             let ((index, outcome, notices), new_revision) =
-                with_notebook(&args.path, &args.revision, |notebook| {
+                with_notebook_if_changed(&args.path, &args.revision, |notebook| {
                     let index = requested.min(notebook.cells().len());
                     let before = notebook.cells().len();
                     let outcome = notebook.restore_cell(
@@ -51,22 +57,47 @@ impl Tpmcp {
                         &args.cell.source,
                         args.cell.extra,
                     )?;
+                    // An already-present payload is a no-op: no cell was
+                    // inserted, so the fixup must not run and no write may
+                    // happen. Report the existing cell's index.
+                    if outcome.already_present {
+                        let existing = outcome.existing_index.unwrap_or(index);
+                        return Ok(((existing, outcome, Vec::new()), false));
+                    }
                     // The same after-mutation fixup every insert runs: a
                     // restored markdown cell needs the `mo` definition, and
                     // the scaffold is inserted at index 0, so the reported
                     // index is the cell's final position.
                     let notices = notebook.finalize_mutation(index)?;
                     let shift = notebook.cells().len() - before - 1;
-                    Ok((index + shift, outcome, notices))
+                    Ok(((index + shift, outcome, notices), true))
                 })?;
             // The identity is part of the answer: the caller needs to know
             // whether the original id came back or a fresh one was minted.
             let mut notes = Vec::new();
-            if let Some(id) = &outcome.id {
+            if outcome.already_present {
+                notes.push(match &outcome.id {
+                    Some(id) => format!(
+                        "already present: cell {index} (0-based) already has this content under \
+                         id {id}; nothing was inserted, nothing was written, and the revision \
+                         did not change"
+                    ),
+                    None => format!(
+                        "already present: cell {index} (0-based) already has this content; \
+                         nothing was inserted, nothing was written, and the revision did not \
+                         change"
+                    ),
+                });
+            } else if let Some(id) = &outcome.id {
                 notes.push(if outcome.id_reused {
                     format!("id: {id} (reused)")
+                } else if let Some(taken) = &outcome.taken_id {
+                    format!(
+                        "id: {id} (new; a different cell already uses the deleted id {taken}, \
+                         so the restored cell is a copy under a fresh id)"
+                    )
                 } else {
-                    format!("id: {id} (new; the deleted id was taken, unusable, or absent)")
+                    format!("id: {id} (new; the deleted id was unusable or absent)")
                 });
             }
             if !outcome.dropped_fields.is_empty() {
@@ -79,10 +110,19 @@ impl Tpmcp {
             let warning = (!notes.is_empty()).then(|| notes.join("\n"));
             let id = outcome.id.clone();
             let id_reused = outcome.id_reused;
+            let already_present = outcome.already_present;
+            let taken_id = outcome.taken_id.clone();
             let dropped = outcome.dropped_fields.clone();
+            let summary = if already_present {
+                format!(
+                    "cell {index} (0-based, {cell_type}) is already present; nothing was written"
+                )
+            } else {
+                format!("restored cell {index} (0-based, {cell_type})")
+            };
             Ok(mutation_result(
                 args.format,
-                format!("restored cell {index} (0-based, {cell_type})"),
+                summary,
                 &args.path,
                 &new_revision,
                 || warning.clone(),
@@ -92,6 +132,8 @@ impl Tpmcp {
                         "cell_type": cell_type,
                         "id": id,
                         "id_reused": id_reused,
+                        "already_present": already_present,
+                        "taken_id": taken_id,
                         "dropped_fields": dropped,
                     })
                 },

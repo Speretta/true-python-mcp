@@ -104,7 +104,7 @@ pub struct CellDeleteArgs {
 }
 
 /// One deleted-cell payload.
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, schemars::JsonSchema)]
 pub struct DeletedCell {
     /// Index the cell had when it was deleted (0-based).
     #[serde(default)]
@@ -119,7 +119,62 @@ pub struct DeletedCell {
     pub extra: BTreeMap<String, Value>,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+// The strict mirror [`DeletedCell`] deserializes through. Unknown top-level
+// fields are refused because a `notebook_read` cell object has almost the
+// same shape: its `id`, `metadata`, `outputs`, `execution_count` and
+// `attachments` sit at the top level instead of inside `extra`, and
+// accepting it silently restored a cell with those fields empty.
+//
+// `deny_unknown_fields` MUST sit on this mirror, not on `DeletedCell`: the
+// schemars derive on the schema-bearing type would translate the attribute
+// into `additionalProperties: false`, changing the advertised tool surface
+// bytes that `the tool-surface golden` pins. The runtime
+// behaviour is identical.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StrictDeletedCell {
+    #[serde(default)]
+    index: usize,
+    cell_type: CellType,
+    source: String,
+    #[serde(default)]
+    extra: BTreeMap<String, Value>,
+}
+
+impl<'de> Deserialize<'de> for DeletedCell {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let strict = StrictDeletedCell::deserialize(deserializer)?;
+        Ok(Self {
+            index: strict.index,
+            cell_type: strict.cell_type,
+            source: strict.source,
+            extra: strict.extra,
+        })
+    }
+}
+
+impl DeletedCell {
+    /// The placeholder used when a rejected payload could not be parsed. The
+    /// recorded error is returned before the file is opened, so the fields are
+    /// never read.
+    fn rejected() -> Self {
+        Self {
+            index: 0,
+            cell_type: CellType::Code,
+            source: String::new(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+/// The typed form of the arguments; the custom [`Deserialize`] below fills
+/// `payload_error` instead of turning a bad `cell` object into an opaque serde
+/// failure, so the tool answers with `invalid_input` and a message naming the
+/// offending fields.
+#[derive(Debug, schemars::JsonSchema)]
 pub struct CellRestoreArgs {
     /// Path to the notebook file.
     pub path: PathBuf,
@@ -133,6 +188,95 @@ pub struct CellRestoreArgs {
     /// "markdown" (default) or "json".
     #[serde(default)]
     pub format: Format,
+    /// A `cell` payload rejected before the call: the handler returns it as
+    /// `invalid_input` and never touches the file. Schema-invisible, so the
+    /// advertised tool surface is unchanged.
+    #[schemars(skip)]
+    payload_error: Option<String>,
+}
+
+impl CellRestoreArgs {
+    /// The payload rejection recorded during deserialization, if any.
+    pub(crate) fn payload_error(&self) -> Option<&str> {
+        self.payload_error.as_deref()
+    }
+}
+
+#[derive(Deserialize)]
+struct CellRestoreArgsRaw {
+    path: PathBuf,
+    cell: Value,
+    #[serde(default)]
+    index: Option<usize>,
+    revision: String,
+    #[serde(default)]
+    format: Format,
+}
+
+impl<'de> Deserialize<'de> for CellRestoreArgs {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = CellRestoreArgsRaw::deserialize(deserializer)?;
+        // Collect the unexpected names before the payload is consumed: the
+        // error message names every one, and serde's own message stops at the
+        // first.
+        let unexpected = unexpected_payload_fields(&raw.cell);
+        let (cell, payload_error) = match serde_json::from_value::<DeletedCell>(raw.cell) {
+            Ok(cell) => (cell, None),
+            Err(error) => (
+                DeletedCell::rejected(),
+                Some(cell_payload_error(&unexpected, &error)),
+            ),
+        };
+        Ok(Self {
+            path: raw.path,
+            cell,
+            index: raw.index,
+            revision: raw.revision,
+            format: raw.format,
+            payload_error,
+        })
+    }
+}
+
+/// The top-level field names of a `cell` object that a `cell_delete` entry
+/// does not have. Empty for a non-object payload.
+fn unexpected_payload_fields(value: &Value) -> Vec<String> {
+    const KNOWN: [&str; 4] = ["index", "cell_type", "source", "extra"];
+    match value {
+        Value::Object(map) => map
+            .keys()
+            .filter(|key| !KNOWN.contains(&key.as_str()))
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The message for a `cell` object that is not a `cell_delete` entry. The
+/// unexpected field names were collected from the object itself so the answer
+/// names every one (serde's own message stops at the first) and points at the
+/// tool that produces the right payload.
+fn cell_payload_error(unexpected: &[String], error: &serde_json::Error) -> String {
+    let fix = "Pass one entry of the `deleted` array returned by cell_delete with \
+               format=\"json\" (or its fenced payload block) as `cell`, unchanged and \
+               including its `extra` object; nothing was written";
+    if unexpected.is_empty() {
+        return format!("the `cell` payload is not a cell_delete entry ({error}). {fix}");
+    }
+    let names = unexpected
+        .iter()
+        .map(|key| format!("`{key}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "the `cell` payload has unknown field(s), unexpected for a cell_delete entry: {names}. \
+         A cell_delete entry carries id, metadata, outputs, execution_count and attachments \
+         inside `extra`; a notebook_read cell object exposes id, execution_count, outputs, \
+         line_count and name at the top level. {fix}"
+    )
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

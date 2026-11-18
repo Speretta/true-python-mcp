@@ -35,12 +35,38 @@ pub fn with_notebook<T>(
     revision: &str,
     mutate: impl FnOnce(&mut AnyNotebook) -> Result<T, Error>,
 ) -> Result<(T, String), Error> {
+    with_notebook_commit(path, revision, |notebook| Ok((mutate(notebook)?, true)))
+}
+
+/// [`with_notebook`] for a callback that also reports whether it changed the
+/// notebook. An unchanged callback skips the write entirely: the file keeps
+/// its bytes, mtime and inode, and the returned revision is the one the read
+/// verified. One lock still covers the read, the mutation and the optional
+/// write; `cell_restore` uses this for an already-present payload, which must
+/// be a true no-op.
+pub(crate) fn with_notebook_if_changed<T>(
+    path: &Path,
+    revision: &str,
+    mutate: impl FnOnce(&mut AnyNotebook) -> Result<(T, bool), Error>,
+) -> Result<(T, String), Error> {
+    with_notebook_commit(path, revision, mutate)
+}
+
+fn with_notebook_commit<T>(
+    path: &Path,
+    revision: &str,
+    mutate: impl FnOnce(&mut AnyNotebook) -> Result<(T, bool), Error>,
+) -> Result<(T, String), Error> {
     fs::with_file_lock(path, || {
         let snapshot = fs::read_verified(path, revision)?;
         let mut notebook = crate::notebook::open(&snapshot.content)
             .map_err(|message| Error::parse(path, message))?;
-        let value = mutate(&mut notebook)?;
-        let new_revision = fs::write(path, &notebook.serialize())?;
+        let (value, changed) = mutate(&mut notebook)?;
+        let new_revision = if changed {
+            fs::write(path, &notebook.serialize())?
+        } else {
+            snapshot.revision
+        };
         Ok((value, new_revision))
     })
 }

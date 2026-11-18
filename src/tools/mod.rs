@@ -17,6 +17,7 @@ pub mod ty;
 
 mod shared;
 
+pub(crate) use shared::with_notebook_if_changed;
 pub use shared::{
     Anchor, CellType, EditMode, EditOptions, OnStale, apply_edit, blocking, check_cell_index,
     check_edit_request, classify_anchor, mutation_result, read_notebook, replace_anchor,

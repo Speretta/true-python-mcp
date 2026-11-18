@@ -36,4 +36,14 @@ pub struct RestoreOutcome {
     /// Payload fields the format cannot store on this cell type. They were
     /// dropped, never silently.
     pub dropped_fields: Vec<String>,
+    /// The payload cell was already present under the payload's id, so the
+    /// restore was a no-op: nothing was inserted, nothing was written, and
+    /// the revision did not change.
+    pub already_present: bool,
+    /// 0-based index of the cell that already matches the payload, when
+    /// `already_present`.
+    pub existing_index: Option<usize>,
+    /// The payload's id already belongs to a cell with different contents, so
+    /// the restored cell was inserted as a copy under a fresh id.
+    pub taken_id: Option<String>,
 }

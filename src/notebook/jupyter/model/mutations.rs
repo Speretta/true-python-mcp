@@ -49,9 +49,11 @@ impl JupyterNotebook {
     /// Restore a cell deleted by `cell_delete` from its payload. Every field
     /// the cell type allows is kept verbatim; a field it cannot store is
     /// listed in the outcome instead of being injected into an invalid cell.
-    /// The deleted id is reused when it is still free (nbformat 4.5+); an
-    /// id already taken by another cell, an unusable id, or a file without
-    /// ids gets a fresh one.
+    /// The deleted id is reused when it is still free (nbformat 4.5+). A
+    /// payload whose cell is already present under that id is a no-op: the
+    /// outcome reports `already_present` and no cell is inserted, so restoring
+    /// the same entry twice cannot duplicate it. An id already taken by a
+    /// DIFFERENT cell, an unusable id, or a file without ids gets a fresh one.
     pub fn restore_cell(
         &mut self,
         index: usize,
@@ -113,11 +115,35 @@ impl JupyterNotebook {
         }
         let mut id = None;
         let mut id_reused = false;
+        let mut taken_id = None;
         if self.nbformat_minor() >= 5 {
-            let chosen = match payload_id {
-                Some(id) if !self.cells.iter().any(|cell| cell.id() == Some(id.as_str())) => {
+            // A second restore of the same entry must not add a copy. Compare
+            // against the cell this payload WOULD store, so the payload's own
+            // defaults (metadata/outputs/execution_count) count.
+            if let Some(payload) = &payload_id
+                && let Some(existing_index) = self
+                    .cells
+                    .iter()
+                    .position(|cell| cell.id() == Some(payload.as_str()))
+            {
+                let mut candidate = keep.clone();
+                candidate.insert("id".into(), Value::String(payload.clone()));
+                if same_cell(&self.cells[existing_index], cell_type, source, &candidate) {
+                    return Ok(RestoreOutcome {
+                        id: Some(payload.clone()),
+                        id_reused: true,
+                        dropped_fields,
+                        already_present: true,
+                        existing_index: Some(existing_index),
+                        taken_id: None,
+                    });
+                }
+                taken_id = Some(payload.clone());
+            }
+            let chosen = match &payload_id {
+                Some(payload) if taken_id.is_none() => {
                     id_reused = true;
-                    id
+                    payload.clone()
                 }
                 _ => self.fresh_cell_id(),
             };
@@ -136,6 +162,9 @@ impl JupyterNotebook {
             id,
             id_reused,
             dropped_fields,
+            already_present: false,
+            existing_index: None,
+            taken_id,
         })
     }
 
@@ -179,6 +208,44 @@ impl JupyterNotebook {
             candidate = new_cell_id();
         }
         candidate
+    }
+}
+
+/// Whether `existing` is exactly the cell a restore payload would store: the
+/// same type, the same source text and the same extras. The comparison is on
+/// the stored form, not the JSON representation: a notebook may hold the
+/// source as one string while a restored cell holds canonical lines, and an
+/// nbformat default the existing cell omits (`metadata`, `outputs`,
+/// `execution_count`) counts as equal. Any other difference means the id
+/// belongs to a different cell, so the restore must mint a fresh id.
+fn same_cell(
+    existing: &Cell,
+    cell_type: &str,
+    source: &str,
+    extra: &BTreeMap<String, Value>,
+) -> bool {
+    if existing.cell_type != cell_type || existing.source_text().as_ref() != source {
+        return false;
+    }
+    for (key, value) in extra {
+        match existing.extra.get(key) {
+            Some(stored) if stored == value => {}
+            None if is_default_field(key, value) => {}
+            _ => return false,
+        }
+    }
+    existing.extra.keys().all(|key| extra.contains_key(key))
+}
+
+/// An nbformat default a valid notebook always carries but a hand-written
+/// file may omit. Treating the omission as equal keeps the idempotency check
+/// on the cell's meaning, not on which defaults the writer inserted.
+fn is_default_field(key: &str, value: &Value) -> bool {
+    match key {
+        "metadata" => value.as_object().is_some_and(Map::is_empty),
+        "outputs" => value.as_array().is_some_and(Vec::is_empty),
+        "execution_count" => value.is_null(),
+        _ => false,
     }
 }
 

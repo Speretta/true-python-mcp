@@ -10,6 +10,7 @@ pub use edit::{
     Anchor, EditMode, EditOptions, OnStale, apply_edit, check_edit_request, classify_anchor,
     replace_anchor,
 };
+pub(crate) use io::with_notebook_if_changed;
 pub use io::{
     blocking, check_cell_index, mutation_result, read_notebook, resolve_text_or_file, respond,
     with_notebook,
