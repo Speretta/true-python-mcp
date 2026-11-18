@@ -1,6 +1,13 @@
-//! Header parsing helpers shared by the graph analysis: `return` tuples,
-//! signature parameters and cell labels.
+//! Header parsing helpers shared by the graph analysis and the signature
+//! rebuild: `return` tuples, signature parameters and cell labels.
 
+use std::ops::Range;
+
+use ruff_python_ast::{Parameter, ParameterWithDefault, Stmt};
+use ruff_python_parser::parse_module;
+use ruff_text_size::TextRange;
+
+use super::super::parse::guarded_drop;
 use super::super::scope::CellInfo;
 
 /// A cell prepared for graph analysis.
@@ -28,40 +35,154 @@ pub(crate) fn parse_return(suffix: &str) -> Vec<String> {
         .collect()
 }
 
-/// Parameter names of a `def _(a, b: int):` signature line. A parameter is
-/// `name`, optionally followed by `: annotation` and `= default`; the name
-/// ends at the first marker, so an unannotated default does not leak into the
-/// comparison against marimo's generated signature.
-pub(crate) fn parse_params(header: &str) -> Vec<String> {
-    let Some(line) = header.lines().find(|line| {
-        let trimmed = line.trim_start();
-        trimmed.starts_with("def ") || trimmed.starts_with("async def ")
-    }) else {
-        return Vec::new();
-    };
-    let Some(open) = line.find('(') else {
-        return Vec::new();
-    };
-    let Some(close) = line.rfind(')') else {
-        return Vec::new();
-    };
-    if close <= open {
-        return Vec::new();
+/// One bound parameter of a function header, with the source ranges its text
+/// occupies in the parsed probe (`header` plus a throwaway body).
+pub(crate) struct HeaderParam {
+    pub(crate) name: String,
+    pub(crate) kind: ParamKind,
+    /// `name: annotation`, without the `= default` tail; for a variadic
+    /// parameter, the whole `*name` / `**name` text.
+    pub(crate) without_default: Range<usize>,
+    /// The parameter exactly as the header wrote it, default and variadic
+    /// marker included.
+    pub(crate) full: Range<usize>,
+    pub(crate) has_default: bool,
+}
+
+/// Where a bound name sits in the parameter list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ParamKind {
+    /// Before the `/` marker.
+    PositionalOnly,
+    /// After `/` (or with none), before `*` / `*args`.
+    PositionalOrKeyword,
+    /// The `*args` parameter.
+    VarArgs,
+    /// After `*` / `*args`, before `**kwargs`.
+    KeywordOnly,
+    /// The `**kwargs` parameter.
+    KwArgs,
+}
+
+/// The signature of the last top-level `def` in a cell header. A header is
+/// decorators plus a `def` line with no body, so it is parsed by appending a
+/// throwaway `pass` body; every range below indexes that probe, whose first
+/// `header.len()` bytes are the header itself.
+pub(crate) struct HeaderSignature {
+    probe: String,
+    /// The `Parameters` node: from the opening `(` through the closing `)`.
+    pub(crate) range: Range<usize>,
+    /// Parameters in source order. For valid Python, the AST's kind-grouped
+    /// order is source order.
+    pub(crate) params: Vec<HeaderParam>,
+}
+
+impl HeaderSignature {
+    /// Parse `header` plus a throwaway body. `None` when the header is not a
+    /// function definition the parser accepts; callers keep the header
+    /// verbatim in that case.
+    pub(crate) fn parse(header: &str) -> Option<Self> {
+        let mut probe = String::with_capacity(header.len() + PROBE_BODY.len() + 1);
+        probe.push_str(header);
+        if !header.ends_with('\n') {
+            probe.push('\n');
+        }
+        probe.push_str(PROBE_BODY);
+        let parsed = parse_module(&probe).ok()?;
+        let function = match parsed.syntax().body.last() {
+            Some(Stmt::FunctionDef(function)) => function,
+            _ => {
+                guarded_drop(parsed, probe.len());
+                return None;
+            }
+        };
+        let parameters = &function.parameters;
+        let mut params = Vec::with_capacity(parameters.len());
+        for parameter in &parameters.posonlyargs {
+            params.push(HeaderParam::from_parameter(
+                parameter,
+                ParamKind::PositionalOnly,
+            ));
+        }
+        for parameter in &parameters.args {
+            params.push(HeaderParam::from_parameter(
+                parameter,
+                ParamKind::PositionalOrKeyword,
+            ));
+        }
+        if let Some(parameter) = &parameters.vararg {
+            params.push(HeaderParam::from_variadic(parameter, ParamKind::VarArgs));
+        }
+        for parameter in &parameters.kwonlyargs {
+            params.push(HeaderParam::from_parameter(
+                parameter,
+                ParamKind::KeywordOnly,
+            ));
+        }
+        if let Some(parameter) = &parameters.kwarg {
+            params.push(HeaderParam::from_variadic(parameter, ParamKind::KwArgs));
+        }
+        let signature = Self {
+            range: to_range(parameters.range),
+            params,
+            probe,
+        };
+        guarded_drop(parsed, signature.probe.len());
+        Some(signature)
     }
-    split_top_level(&line[open + 1..close])
-        .into_iter()
-        .map(|part| {
-            part.split(':')
-                .next()
-                .unwrap_or("")
-                .split('=')
-                .next()
-                .unwrap_or("")
-                .trim()
+
+    /// The probe text at `range`, or `None` when the range is out of bounds.
+    /// Every range in [`HeaderParam`] comes from the parser over this probe.
+    pub(crate) fn text(&self, range: &Range<usize>) -> Option<&str> {
+        self.probe.get(range.clone())
+    }
+}
+
+impl HeaderParam {
+    fn from_parameter(parameter: &ParameterWithDefault, kind: ParamKind) -> Self {
+        Self {
+            name: parameter.name().to_string(),
+            kind,
+            without_default: to_range(parameter.parameter.range),
+            full: to_range(parameter.range),
+            has_default: parameter.default.is_some(),
+        }
+    }
+
+    fn from_variadic(parameter: &Parameter, kind: ParamKind) -> Self {
+        let range = to_range(parameter.range);
+        Self {
+            name: parameter.name().to_string(),
+            kind,
+            without_default: range.clone(),
+            full: range,
+            has_default: false,
+        }
+    }
+}
+
+/// The body appended to a header to make it a parsable module.
+const PROBE_BODY: &str = "    pass\n";
+
+fn to_range(range: TextRange) -> Range<usize> {
+    range.start().to_usize()..range.end().to_usize()
+}
+
+/// Bound parameter names of a `def _(a, b: int = 2):` signature, in source
+/// order. Parsed with the ruff parser against the header plus a throwaway
+/// body, so a default holding commas (a string, a lambda, a multi-line
+/// expression) or a parenthesised return annotation cannot leak into the
+/// names, and `*args` / `**kwargs` yield their bound names.
+pub(crate) fn parse_params(header: &str) -> Vec<String> {
+    HeaderSignature::parse(header)
+        .map(|signature| {
+            signature
+                .params
+                .into_iter()
+                .map(|parameter| parameter.name)
+                .collect()
         })
-        .filter(|part| !part.is_empty())
-        .map(str::to_string)
-        .collect()
+        .unwrap_or_default()
 }
 
 /// Split on commas that are not nested in brackets.

@@ -51,6 +51,47 @@ fn signature_parsing() {
     assert_eq!(parse_params("@app.cell\nasync def _(x):\n"), vec!["x"]);
 }
 
+/// A default may hold a comma (a string, a lambda, a multi-line expression),
+/// and a return annotation may hold parentheses: neither belongs to the bound
+/// names. The old textual parse split all of them and produced false
+/// stale-signature findings.
+#[test]
+fn signature_parsing_ignores_commas_in_defaults_and_annotations() {
+    assert_eq!(
+        parse_params("@app.cell\ndef _(x: str = \"a,b\"):\n"),
+        vec!["x"]
+    );
+    assert_eq!(
+        parse_params("@app.cell\ndef _(callback=lambda a, b: a):\n"),
+        vec!["callback"]
+    );
+    assert_eq!(
+        parse_params("@app.cell\ndef _(x) -> (int, str):\n"),
+        vec!["x"]
+    );
+    assert_eq!(
+        parse_params(concat!(
+            "@app.cell\n",
+            "def _(\n",
+            "    x: str = (\n",
+            "        \"a, b\"\n",
+            "    ),\n",
+            "):\n",
+        )),
+        vec!["x"]
+    );
+}
+
+/// Variadic names are bound names: `*args` and `**kwargs` compare against
+/// marimo's plain refs, not against a string still carrying the marker.
+#[test]
+fn signature_parsing_reports_variadic_names() {
+    assert_eq!(
+        parse_params("@app.cell\ndef _(a, /, b, *args, c, **kwargs):\n"),
+        vec!["a", "b", "args", "c", "kwargs"]
+    );
+}
+
 #[test]
 fn splitting_respects_brackets() {
     assert_eq!(

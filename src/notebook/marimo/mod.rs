@@ -4,12 +4,14 @@
 //! cells. An unedited cell serializes from its captured [`CellMeta::block`],
 //! so parse→serialize is byte-identical to the original. Editing a cell
 //! regenerates just its body (re-indented) between the preserved header and
-//! trailing `return`, then canonicalizes the `return` and signature the way
-//! marimo's serializer would write them (see `create::canonicalize_edited_cells`),
-//! so an edited cell never carries a stale return or signature. A cell whose
-//! body is only the return keeps that return in its editable source (marimo's
-//! own IR reports it as empty), and the write path splits it again so the
-//! file keeps exactly one return.
+//! trailing `return`, then refreshes the `return` and, when the parameter
+//! names changed, the signature the way marimo's serializer would write them
+//! (see `create::canonicalize_edited_cells`). A header whose names already
+//! match is left untouched so its layout survives; `notebook_check` reports
+//! an order-only signature mismatch. A cell whose body is only the return
+//! keeps that return in its editable source (marimo's own IR reports it as
+//! empty), and the write path splits it again so the file keeps exactly one
+//! return.
 //!
 //! The root wires the parts: the model (cells and metadata), the parse
 //! pipeline, the graph checks, creation/conversion, lint and scope analysis.

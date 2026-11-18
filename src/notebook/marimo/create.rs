@@ -11,8 +11,14 @@ use ruff_python_parser::parse_module;
 use ruff_text_size::Ranged;
 
 use super::{
-    CellMeta, Kind, MarimoNotebook, MdInfo, Segment, parse::TrailingReturn, parse::guarded_drop,
-    parse::indent, parse::markdown, parse::trailing_return, scope,
+    CellMeta, Kind, MarimoNotebook, MdInfo, Segment,
+    check::header::{HeaderParam, HeaderSignature, ParamKind, parse_params},
+    parse::TrailingReturn,
+    parse::guarded_drop,
+    parse::indent,
+    parse::markdown,
+    parse::trailing_return,
+    scope,
 };
 use crate::error::Error;
 use crate::notebook::{Cell, Notebook};
@@ -118,15 +124,23 @@ impl MarimoNotebook {
     /// refs that are not allowed (own defs, setup defs, toplevel names,
     /// unshadowed builtins), sorted, the same expectations check.rs reports
     /// drift against, so an edited cell whose body carries no return of its
-    /// own never carries a stale-return or stale-signature finding. The
-    /// signature is rebuilt surgically (see [`rebuild_header`]): decorator
-    /// arguments, `async`, the def name, the return annotation and every
-    /// retained parameter's annotation and default survive the edit. A source
-    /// that ends in its own top-level `return` is preserved verbatim (that is
-    /// the file's return; rewriting it would discard the caller's expression),
-    /// so the tracked suffix mirrors it. Parsed-but-unedited cells serialize
-    /// from their captured bytes and are never touched, so roundtrips stay
-    /// byte-exact.
+    /// own never carries a stale-return finding, and a changed parameter name
+    /// refreshes the signature. The signature is rebuilt surgically (see
+    /// [`rebuild_header`]): decorator arguments, `async`, the def name, the
+    /// return annotation, every retained parameter's annotation and default,
+    /// and its parameter kind (positional-only, keyword-only, `*args`,
+    /// `**kwargs`) survive the edit.
+    /// When the parsed parameter names already match the expected multiset,
+    /// the header is left byte-identical, so comments, a trailing comma and a
+    /// multi-line layout survive a body-only edit; an already-stale name order
+    /// stays for check.rs to report, because rebuilding would discard that
+    /// layout. When a name changes, the list is re-emitted canonically and
+    /// that trivia is dropped (see [`rebuild_header`]). A source that ends in
+    /// its own top-level `return` is preserved verbatim (that is the file's
+    /// return; rewriting it would discard the caller's expression), so the
+    /// tracked suffix mirrors it.
+    /// Parsed-but-unedited cells serialize from their captured bytes and are
+    /// never touched, so roundtrips stay byte-exact.
     /// Very long name lists keep the one-line shape (marimo wraps them into
     /// multiline tuples and rewraps ours on its next save).
     pub(crate) fn canonicalize_edited_cells(&mut self) {
@@ -158,10 +172,13 @@ impl MarimoNotebook {
             };
             // A named app cell (`def foo():`) keeps its name through an edit
             // or a restore; only an anonymous cell uses marimo's `_` slot.
-            let header = rebuild_header(&meta.header, &params);
+            let header = (!same_parameter_names(&meta.header, &params))
+                .then(|| rebuild_header(&meta.header, &params));
             let meta = &mut self.metas[index];
             meta.return_suffix = Some(suffix);
-            meta.header = header;
+            if let Some(header) = header {
+                meta.header = header;
+            }
         }
     }
 
@@ -305,6 +322,19 @@ fn same_footprint(a: Option<&scope::CellInfo>, b: Option<&scope::CellInfo>) -> b
     }
 }
 
+/// Whether the header's parsed parameter names already match `params` as a
+/// multiset. Order does not matter: an edit that changes only the body's
+/// definitions leaves a hand-written signature alone, comments and layout
+/// included, even when its names are not in marimo's sorted order; the drift
+/// check reports that ordering separately.
+fn same_parameter_names(header: &str, params: &[&str]) -> bool {
+    let mut stored = parse_params(header);
+    let mut wanted = params.to_vec();
+    stored.sort_unstable();
+    wanted.sort_unstable();
+    stored.len() == wanted.len() && stored.iter().map(String::as_str).eq(wanted.iter().copied())
+}
+
 /// Refuse a body that already carries a marimo block wrapper. Inserting it
 /// inside the generated `@app.cell` would nest a second decorator and its
 /// `def` would be dead code: the model that pastes a whole cell block means
@@ -374,118 +404,180 @@ fn marimo_cell(cell_type: &str, source: &str, name: Option<&str>) -> Cell {
     cell
 }
 
-/// The `def` name in a cell header, when it is not marimo's anonymous `_`.
-/// [`rebuild_header`] keeps a parseable header's name in place; this helper
-/// names the cell when the header cannot be parsed and the header must be
-/// regenerated from scratch.
-fn header_def_name(header: &str) -> Option<&str> {
-    header.lines().find_map(|line| {
-        let line = line.trim_start();
-        let rest = line
-            .strip_prefix("def ")
-            .or_else(|| line.strip_prefix("async def "))?;
-        let name = rest.split('(').next()?.trim();
-        (!name.is_empty() && name != "_").then_some(name)
-    })
-}
-
-/// One header parameter whose text survives a footprint change, split so its
-/// default can be dropped when Python would reject it.
-struct RetainedParam {
-    name: String,
-    /// `name: annotation`, without the `= default` tail.
-    without_default: String,
-    /// The parameter exactly as the header wrote it.
-    full: String,
-    has_default: bool,
-}
-
-/// A parameter of the rebuilt list: a retained header parameter or a new bare
-/// name, plus whether its emitted text ends with a default.
+/// One parameter of the rebuilt list: a retained header parameter with its
+/// kind and preserved text, or a new bare name.
 struct EmittedParam<'a> {
     name: &'a str,
-    retained: Option<usize>,
+    retained: Option<&'a HeaderParam>,
+    kind: ParamKind,
     has_default: bool,
 }
 
-/// Rebuild an app-cell header with `params` as its parameter list, keeping
+impl EmittedParam<'_> {
+    fn positional(&self) -> bool {
+        matches!(
+            self.kind,
+            ParamKind::PositionalOnly | ParamKind::PositionalOrKeyword
+        )
+    }
+}
+
+/// The source text a rebuilt parameter emits: its retained text with or
+/// without the default, or the bare new name. A retained range always comes
+/// from the parser over this signature's probe, so `unwrap_or` is a guard
+/// against a malformed range, not an expected path.
+fn emitted_text<'a>(signature: &'a HeaderSignature, parameter: &EmittedParam<'a>) -> &'a str {
+    let Some(retained) = parameter.retained else {
+        return parameter.name;
+    };
+    let range = if parameter.has_default {
+        &retained.full
+    } else {
+        &retained.without_default
+    };
+    signature.text(range).unwrap_or(parameter.name)
+}
+
+/// Rebuild an app-cell header with `params` as its bound names, keeping
 /// everything an edit must not lose: the decorator lines (including
 /// `@app.cell(...)` arguments), the `async` keyword, the def name, the return
-/// annotation, and each retained parameter's annotation and default verbatim.
-/// New names join bare and dropped names disappear; the list keeps the
-/// caller's (sorted) order, the one `check.rs` compares against.
+/// annotation, each retained parameter's annotation and default verbatim, and
+/// each retained parameter's kind with its marker: positional-only (`/`),
+/// positional-or-keyword, keyword-only (`*`), `*args`, `**kwargs`.
 ///
-/// Python rejects a non-default parameter after a defaulted one, and sorting
-/// can put a new bare name before a retained default, so that default is
-/// dropped and its annotation kept: a file that compiles beats a verbatim
-/// default. A header that does not parse falls back to the from-scratch shape
-/// (headers tpmcp writes always parse).
+/// New names join bare, and dropped names disappear. A new name joins the
+/// keyword-only section when it sorts after the first emitted keyword-side
+/// parameter, so names on each side of the marker stay sorted, the order
+/// check.rs compares against; otherwise it stays positional. A signature
+/// whose retained kinds interleave sorted names across sections keeps the
+/// kind order Python requires, and check.rs may report the ordering
+/// difference. A variadic parameter no cell references is dropped like any
+/// other unreferenced parameter.
+///
+/// When the names differ, the list is re-emitted as a canonical
+/// comma-separated list: comments, trailing commas and the multi-line layout
+/// between parameters are dropped; a retained parameter's own text, including
+/// a multi-line default, is kept verbatim.
+/// `canonicalize_edited_cells` skips this function when the name multiset is
+/// unchanged, so that trivia survives a body-only edit.
+///
+/// Python rejects a positional parameter without a default after one with a
+/// default, and sorting can produce exactly that, so earlier positional
+/// defaults are dropped and their annotations kept: a file that compiles
+/// beats a verbatim default. Keyword-only parameters may follow a defaulted
+/// one legally, so their defaults are never dropped for ordering.
+///
+/// A header that does not parse is kept verbatim: rewriting it from scratch
+/// would silently drop decorators, `async` or annotations, and the next
+/// `notebook_check` surfaces any signature drift instead.
 fn rebuild_header(header: &str, params: &[&str]) -> String {
-    // The captured header is decorators plus a `def` line with no body: give
-    // it a throwaway one so the parser accepts it. Every offset before the
-    // appended text is the header's own.
-    let mut probe = String::with_capacity(header.len() + "    pass\n".len());
-    probe.push_str(header);
-    probe.push_str("    pass\n");
-
-    let Ok(parsed) = parse_module(&probe) else {
-        return generated_header(header, params);
+    let Some(signature) = HeaderSignature::parse(header) else {
+        return header.to_string();
     };
-    let signature = parsed.syntax().body.last().and_then(|stmt| match stmt {
-        Stmt::FunctionDef(func) => Some((
-            func.parameters.range,
-            func.parameters
-                .iter_non_variadic_params()
-                .map(|parameter| RetainedParam {
-                    name: parameter.name().to_string(),
-                    without_default: probe[parameter.parameter.range.start().to_usize()
-                        ..parameter.parameter.range.end().to_usize()]
-                        .to_string(),
-                    full: probe
-                        [parameter.range.start().to_usize()..parameter.range.end().to_usize()]
-                        .to_string(),
-                    has_default: parameter.default.is_some(),
-                })
-                .collect::<Vec<_>>(),
-        )),
-        _ => None,
-    });
-    guarded_drop(parsed, probe.len());
-    let Some((range, retained)) = signature else {
-        return generated_header(header, params);
-    };
-    let (start, end) = (range.start().to_usize(), range.end().to_usize());
+    let (start, end) = (signature.range.start, signature.range.end);
+    // The probe only appends after the header; a parameter range outside it
+    // means the header is not the shape this function understands.
     if start > end || end > header.len() {
-        return generated_header(header, params);
+        return header.to_string();
     }
+    let retained = |name: &str| {
+        signature
+            .params
+            .iter()
+            .find(|parameter| parameter.name == name)
+    };
+    // A new name joins the keyword-only section when it sorts after the first
+    // emitted keyword-side parameter (`*args` or the first keyword-only
+    // parameter): the marker sits there, and putting the name after it keeps
+    // the two sides sorted. A name sorting before it stays positional and is
+    // emitted ahead of the marker.
+    let keyword_threshold = params
+        .iter()
+        .copied()
+        .filter_map(&retained)
+        .find(|parameter| matches!(parameter.kind, ParamKind::VarArgs | ParamKind::KeywordOnly))
+        .map(|parameter| parameter.name.as_str());
 
     let mut emitted: Vec<EmittedParam<'_>> = params
         .iter()
         .copied()
-        .map(|name| {
-            let matched = retained
-                .iter()
-                .position(|parameter| parameter.name.as_str() == name);
-            EmittedParam {
+        .map(|name| match retained(name) {
+            Some(parameter) => EmittedParam {
                 name,
-                retained: matched,
-                has_default: matched.is_some_and(|index| retained[index].has_default),
+                retained: Some(parameter),
+                kind: parameter.kind,
+                has_default: parameter.has_default,
+            },
+            None => {
+                let kind = match keyword_threshold {
+                    Some(threshold) if name > threshold => ParamKind::KeywordOnly,
+                    _ => ParamKind::PositionalOrKeyword,
+                };
+                EmittedParam {
+                    name,
+                    retained: None,
+                    kind,
+                    has_default: false,
+                }
             }
         })
         .collect();
-    if let Some(last_bare) = emitted.iter().rposition(|param| !param.has_default) {
-        for param in &mut emitted[..last_bare] {
-            param.has_default = false;
+    // Python rejects a positional parameter without a default after one with
+    // a default; sorting can produce exactly that, so earlier positional
+    // defaults are dropped and the annotations kept. Keyword-only parameters
+    // may freely follow a defaulted one, so their defaults stay.
+    if let Some(last_bare) = emitted
+        .iter()
+        .rposition(|parameter| parameter.positional() && !parameter.has_default)
+    {
+        for parameter in &mut emitted[..last_bare] {
+            if parameter.positional() {
+                parameter.has_default = false;
+            }
         }
     }
-    let list: Vec<&str> = emitted
+
+    let mut list: Vec<&str> = Vec::with_capacity(emitted.len() + 2);
+    for parameter in emitted
         .iter()
-        .map(|param| match param.retained {
-            Some(index) if param.has_default => retained[index].full.as_str(),
-            Some(index) => retained[index].without_default.as_str(),
-            None => param.name,
-        })
+        .filter(|parameter| parameter.kind == ParamKind::PositionalOnly)
+    {
+        list.push(emitted_text(&signature, parameter));
+    }
+    if emitted
+        .iter()
+        .any(|parameter| parameter.kind == ParamKind::PositionalOnly)
+    {
+        list.push("/");
+    }
+    for parameter in emitted
+        .iter()
+        .filter(|parameter| parameter.kind == ParamKind::PositionalOrKeyword)
+    {
+        list.push(emitted_text(&signature, parameter));
+    }
+    let vararg = emitted
+        .iter()
+        .find(|parameter| parameter.kind == ParamKind::VarArgs);
+    if let Some(parameter) = vararg {
+        list.push(emitted_text(&signature, parameter));
+    }
+    let keyword_only: Vec<_> = emitted
+        .iter()
+        .filter(|parameter| parameter.kind == ParamKind::KeywordOnly)
         .collect();
+    if vararg.is_none() && !keyword_only.is_empty() {
+        list.push("*");
+    }
+    for parameter in keyword_only {
+        list.push(emitted_text(&signature, parameter));
+    }
+    if let Some(parameter) = emitted
+        .iter()
+        .find(|parameter| parameter.kind == ParamKind::KwArgs)
+    {
+        list.push(emitted_text(&signature, parameter));
+    }
 
     let mut rebuilt = String::with_capacity(header.len() + list.len() * 2);
     rebuilt.push_str(&header[..start]);
@@ -494,13 +586,6 @@ fn rebuild_header(header: &str, params: &[&str]) -> String {
     rebuilt.push(')');
     rebuilt.push_str(&header[end..]);
     rebuilt
-}
-
-/// The from-scratch header canonicalization wrote before the surgical rebuild,
-/// kept for a header that does not parse as Python.
-fn generated_header(header: &str, params: &[&str]) -> String {
-    let name = header_def_name(header).unwrap_or("_");
-    format!("@app.cell\ndef {name}({}):\n", params.join(", "))
 }
 
 /// Whether marimo's serializer separates the trailing `return` with a blank
@@ -643,4 +728,20 @@ pub(super) fn strip_hide_code(header: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
         + "\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rebuild_header;
+
+    /// A header the parser rejects is kept byte-for-byte: a from-scratch
+    /// rewrite would silently drop decorators, `async` or annotations, and
+    /// `notebook_check` reports any resulting signature drift instead.
+    #[test]
+    fn unparseable_header_is_kept_verbatim() {
+        let broken = "@trace\ndef _(*):\n";
+        assert_eq!(rebuild_header(broken, &["a"]), broken);
+        let no_def = "@app.cell\n";
+        assert_eq!(rebuild_header(no_def, &["a"]), no_def);
+    }
 }

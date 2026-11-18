@@ -1,6 +1,7 @@
 //! marimo edit fidelity: column-0 string interiors survive a rewrite, a
-//! PEP 723 header round-trips through edits, and the scanner keeps the
-//! header in recovery mode. Sibling of tests/marimo.rs.
+//! PEP 723 header round-trips through edits, the scanner keeps the header in
+//! recovery mode, and a signature rebuild keeps defaults, annotations and
+//! parameter kinds intact. Sibling of tests/marimo.rs.
 
 use tpmcp_test_support::{
     Must, fail, ground_truth_python, marimo_fixture, run_python, synthetic_marimo, temp_dir,
@@ -300,4 +301,167 @@ fn new_parameter_after_a_default_keeps_the_file_valid() {
         "the default is dropped before the new bare parameter: {serialized}"
     );
     assert_compiles("default-order", &serialized);
+}
+
+/// A minimal marimo file around one app cell. `header` is the decorator and
+/// def lines (ending in `:\n`); `body` is the dedented cell body.
+fn single_cell_file(header: &str, body: &str) -> String {
+    let mut source =
+        format!("import marimo\n\n__generated_with = \"0.25.2\"\napp = marimo.App()\n\n\n{header}");
+    for line in body.lines() {
+        source.push_str("    ");
+        source.push_str(line);
+        source.push('\n');
+    }
+    source.push_str("    return\n\n\nif __name__ == \"__main__\":\n    app.run()\n");
+    source
+}
+
+/// The serialized notebook has no findings at all (in particular no
+/// stale-signature), re-opens, and compiles with `python3`.
+fn assert_clean_and_compiles(tag: &str, serialized: &str) {
+    let reopened = open(serialized).must();
+    let findings = reopened.check();
+    assert!(
+        findings.is_empty(),
+        "{tag}: expected no findings, got {findings:?}\n{serialized}"
+    );
+    assert_compiles(tag, serialized);
+}
+
+/// A default holding a comma or a lambda, a parenthesised return annotation,
+/// and a multi-line default all parse to the bound name alone. The previous
+/// textual parse split them into extra names and reported a false
+/// stale-signature after any edit rebuilt the header.
+#[test]
+fn signature_rebuild_parses_defaults_and_return_annotations() {
+    let cases = [
+        (
+            "string-default",
+            "@app.cell\ndef _(x: str = \"a,b\"):\n",
+            "y = x.upper()",
+            "y = x.upper() + a",
+            "def _(a, x: str = \"a,b\"):\n",
+        ),
+        (
+            "lambda-default",
+            "@app.cell\ndef _(callback=lambda a, b: a):\n",
+            "y = callback(1)",
+            "y = callback(1) + aa",
+            "def _(aa, callback=lambda a, b: a):\n",
+        ),
+        (
+            "return-annotation",
+            "@app.cell\ndef _(x) -> (int, str):\n",
+            "y = str(x)",
+            "y = str(x) + a",
+            "def _(a, x) -> (int, str):\n",
+        ),
+        (
+            "multiline-default",
+            concat!(
+                "@app.cell\n",
+                "def _(\n",
+                "    x: str = (\n",
+                "        \"a, b\"\n",
+                "    ),\n",
+                "):\n",
+            ),
+            "y = x.upper()",
+            "y = x.upper() + a",
+            concat!("def _(a, x: str = (\n", "        \"a, b\"\n", "    )):\n",),
+        ),
+    ];
+    for (tag, header, before, after, expected) in cases {
+        let src = single_cell_file(header, before);
+        let mut notebook = open(&src).must();
+        notebook.set_source(0, after).must();
+        let serialized = notebook.serialize();
+        assert!(
+            serialized.contains(expected),
+            "{tag}: expected {expected:?} in {serialized}"
+        );
+        assert_clean_and_compiles(tag, &serialized);
+    }
+}
+
+/// A rebuilt signature keeps the parameter kind and its marker. Dropping the
+/// marker changes what the body means (`args[0]` on a scalar) or what callers
+/// may pass, and the keyword-only default must survive even before a bare
+/// keyword-only name, which Python allows.
+#[test]
+fn signature_rebuild_keeps_parameter_kinds() {
+    let cases = [
+        (
+            "varargs",
+            "@app.cell\ndef _(*args):\n",
+            "first = args[0]",
+            "first = args[0] + extra",
+            "def _(*args, extra):\n",
+        ),
+        (
+            "kwargs",
+            "@app.cell\ndef _(**kwargs):\n",
+            "first = kwargs.get(\"a\")",
+            "first = kwargs.get(\"a\") + extra",
+            "def _(extra, **kwargs):\n",
+        ),
+        (
+            "positional-only",
+            "@app.cell\ndef _(a, /, b):\n",
+            "total = a + b",
+            "total = a + b + extra",
+            "def _(a, /, b, extra):\n",
+        ),
+        (
+            "keyword-only",
+            "@app.cell\ndef _(*, a: int = 1):\n",
+            "total = a + 1",
+            "total = a + 1 + extra",
+            "def _(*, a: int = 1, extra):\n",
+        ),
+        (
+            "keyword-only-default-before-bare",
+            "@app.cell\ndef _(*, a: int = 1, b):\n",
+            "total = a + b",
+            "total = a + b + extra",
+            "def _(*, a: int = 1, b, extra):\n",
+        ),
+    ];
+    for (tag, header, before, after, expected) in cases {
+        let src = single_cell_file(header, before);
+        let mut notebook = open(&src).must();
+        notebook.set_source(0, after).must();
+        let serialized = notebook.serialize();
+        assert!(
+            serialized.contains(expected),
+            "{tag}: expected {expected:?} in {serialized}"
+        );
+        assert_clean_and_compiles(tag, &serialized);
+    }
+}
+
+/// An edit that only adds a local definition changes no parameter name, so
+/// the header is not rebuilt: its comments, trailing comma and multi-line
+/// layout stay byte-identical.
+#[test]
+fn body_only_edit_keeps_parameter_layout_and_comments() {
+    let header = concat!(
+        "@app.cell\n",
+        "def _(\n",
+        "    x,  # the input\n",
+        "    y,  # the offset\n",
+        "):\n",
+    );
+    let src = single_cell_file(header, "total = x + y");
+    let mut notebook = open(&src).must();
+    notebook
+        .set_source(0, "total = x + y\nz = total + 1")
+        .must();
+    let serialized = notebook.serialize();
+    assert!(
+        serialized.contains(header),
+        "the header keeps its bytes: {serialized}"
+    );
+    assert_clean_and_compiles("trivia", &serialized);
 }
