@@ -3,6 +3,15 @@
 Notable changes, newest first. `scripts/release.sh` adds a section for each
 release.
 
+## [Unreleased]
+
+### Breaking changes
+
+- `CellUpdateArgs` gains the public `name` field (`Option<String>`), so a
+  downstream struct literal must add it; deserialized tool arguments are
+  unaffected. The `cell_update` tool surface only gains an optional property.
+  `RenameOutcome` and `AnyNotebook::rename_cell` are additive.
+
 ## [0.3.3] - 2026-11-12
 
 **Pre-1.0 surface release.** The patch number is a project decision, not a

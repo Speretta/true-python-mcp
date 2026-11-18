@@ -1,6 +1,7 @@
 //! marimo cell mutations: metadata, duplication and restore.
 
 use serde_json::{Map, Value};
+use unicode_normalization::UnicodeNormalization;
 
 use super::super::check::header::HeaderSignature;
 use super::super::create::{new_app_cell, reject_block_wrapper};
@@ -16,20 +17,22 @@ use crate::notebook::{
 /// itself relies on.
 const RESERVED_CELL_NAMES: [&str; 3] = ["app", "marimo", "setup"];
 
-/// Why `name` cannot name a marimo cell, independent of the notebook: it must
-/// form a Python function definition (an identifier and not a keyword), must
-/// not be marimo's anonymous `_` / `__` placeholder or a dunder, and must not
-/// be one of the module's own bindings. Shared by `cell_update`, which names a
-/// cell, and `cell_restore`, which rebuilds one under its payload's name.
-pub(super) fn validate_cell_name(name: &str) -> Result<(), Error> {
-    // `is_identifier` rejects Python's keywords too, which covers `None`,
-    // `True` and `False`: `def None():` is a syntax error.
-    if !ruff_python_stdlib::identifiers::is_identifier(name) {
-        return Err(Error::invalid_input(format!(
-            "cell name {name:?} cannot form a Python function definition: it must be an \
-             identifier and not a keyword (None, True and False included). Pick a name"
-        )));
-    }
+/// The form the Python parser stores for an identifier: CPython applies NFKC
+/// normalization to every identifier (`ａｐｐ` becomes `app`), so a name must
+/// be validated, compared and written in that form. Comparing the raw string
+/// would let a compatibility spelling pass a reserved-name or duplicate check
+/// while the file stored the folded name, and the tool would then report a
+/// name the file does not carry.
+pub(super) fn normalized_cell_name(name: &str) -> String {
+    name.nfkc().collect()
+}
+
+/// Check a name the caller is choosing now, already NFKC-normalized: it must
+/// form a Python function definition, must not be the anonymous `_` / `__`
+/// slot or a dunder tpmcp does not create, and must not be one of the
+/// module's own bindings.
+fn check_new_cell_name(name: &str) -> Result<(), Error> {
+    validate_definition(name)?;
     if name == "_" || name == "__" {
         return Err(Error::invalid_input(format!(
             "cell name {name:?} is marimo's anonymous placeholder; pass an empty name to clear \
@@ -38,8 +41,8 @@ pub(super) fn validate_cell_name(name: &str) -> Result<(), Error> {
     }
     if name.starts_with("__") {
         return Err(Error::invalid_input(format!(
-            "cell name {name:?} starts with `__`: marimo treats dunder names as internal, so a \
-             cell carrying one cannot be addressed by name"
+            "cell name {name:?} starts with `__`: tpmcp does not create dunder cell names; \
+             pick a name that does not start with `__`"
         )));
     }
     if RESERVED_CELL_NAMES.contains(&name) {
@@ -49,6 +52,65 @@ pub(super) fn validate_cell_name(name: &str) -> Result<(), Error> {
         )));
     }
     Ok(())
+}
+
+/// The name a restore payload carries, split into the spelling the `def` line
+/// needs and the name every read reports.
+///
+/// The two differ only for a compatibility spelling whose NFKC form is a
+/// Python keyword: `def ｃｌａｓｓ()` is valid Python and stores `class`, while
+/// writing the normalized `def class()` would not parse.
+pub(super) struct RestoredName {
+    /// The `def` name bytes to write.
+    pub(super) header: String,
+    /// The NFKC form, which is what the parser reports and tools address.
+    pub(super) stored: String,
+}
+
+/// The name a restore payload carries. The caller is not choosing a new name
+/// here, so the previous version's acceptance test applies unchanged: a valid
+/// Python identifier that parses as a function definition. Only `_` / `__`
+/// (marimo's anonymous slot) is dropped, and reserved module names and dunder
+/// prefixes, legal in an older payload, are written back.
+pub(super) fn restore_cell_name(name: &str) -> Result<Option<RestoredName>, Error> {
+    // The test every version has applied to a payload name: lexical validity
+    // plus a parseable definition. `is_identifier` alone would accept a
+    // keyword written with compatibility characters, so the parse stays.
+    if !ruff_python_stdlib::identifiers::is_identifier(name)
+        || ruff_python_parser::parse_module(&format!("def {name}(): pass\n")).is_err()
+    {
+        return Err(Error::invalid_input(format!(
+            "the deleted cell's name {name:?} is not a valid Python function name, so the cell \
+             cannot be rebuilt with it"
+        )));
+    }
+    let stored = normalized_cell_name(name);
+    if stored == "_" || stored == "__" {
+        return Ok(None);
+    }
+    // The normalized spelling is written when it is a valid identifier. When
+    // it is a keyword (a full-width `ｃｌａｓｓ` stores `class`), the payload's
+    // spelling is the only one that parses; a read still reports the NFKC
+    // name.
+    let header = if ruff_python_stdlib::identifiers::is_identifier(&stored) {
+        stored.clone()
+    } else {
+        name.to_string()
+    };
+    Ok(Some(RestoredName { header, stored }))
+}
+
+/// The parser's definition check shared by both name paths: an identifier and
+/// not a keyword. `is_identifier` rejects Python's keywords too, which covers
+/// `None`, `True` and `False`: `def None():` is a syntax error.
+fn validate_definition(name: &str) -> Result<(), Error> {
+    if ruff_python_stdlib::identifiers::is_identifier(name) {
+        return Ok(());
+    }
+    Err(Error::invalid_input(format!(
+        "cell name {name:?} cannot form a Python function definition: it must be an \
+         identifier and not a keyword (None, True and False included). Pick a name"
+    )))
 }
 
 impl MarimoNotebook {
@@ -104,8 +166,12 @@ impl MarimoNotebook {
     }
 
     /// Name or rename one app cell: `name` is the new name, and an empty
-    /// string clears it back to marimo's anonymous `def _()`. Only the `def`
-    /// name changes: the decorator lines and their arguments, `async`, the
+    /// string clears it back to marimo's anonymous `def _()`. The name is
+    /// NFKC-normalized first, the form the Python parser stores, so a
+    /// compatibility spelling cannot pass the reserved-name or duplicate
+    /// check while the file carries the folded name; the tool reports the
+    /// stored spelling when it differs from the request. Only the `def` name
+    /// changes: the decorator lines and their arguments, `async`, the
     /// parameter list text and the return annotation stay byte-identical,
     /// and the captured block is spliced so an unedited cell keeps its body
     /// bytes too. Both name carriers move together: `Cell.extra["marimo"]
@@ -121,18 +187,18 @@ impl MarimoNotebook {
             )));
         }
         let previous_name = self.cells[index].marimo_name().map(str::to_string);
-        let requested = (!name.is_empty()).then_some(name);
-        if previous_name.as_deref() == requested {
+        let requested = (!name.is_empty()).then(|| normalized_cell_name(name));
+        if previous_name.as_deref() == requested.as_deref() {
             return Ok(RenameOutcome {
                 index,
                 previous_name,
-                name: requested.map(str::to_string),
+                name: requested,
                 renamed: false,
                 header: self.metas[index].header.clone(),
             });
         }
-        if let Some(new_name) = requested {
-            validate_cell_name(new_name)?;
+        if let Some(new_name) = &requested {
+            check_new_cell_name(new_name)?;
             if let Some(holder) = self.name_holder(new_name, Some(index)) {
                 return Err(Error::invalid_input(format!(
                     "cell {holder} already uses the name {new_name:?}; a name addresses one cell, \
@@ -140,7 +206,7 @@ impl MarimoNotebook {
                 )));
             }
         }
-        let def_name = requested.unwrap_or("_");
+        let def_name = requested.as_deref().unwrap_or("_");
         let renamed_header = HeaderSignature::rename_def(&self.metas[index].header, def_name)
             .ok_or_else(|| {
                 Error::invalid_input(format!(
@@ -159,11 +225,11 @@ impl MarimoNotebook {
             meta.edited = true;
         }
         meta.header = renamed_header.clone();
-        set_marimo_name(&mut self.cells[index], requested);
+        set_marimo_name(&mut self.cells[index], requested.as_deref());
         Ok(RenameOutcome {
             index,
             previous_name,
-            name: requested.map(str::to_string),
+            name: requested,
             renamed: true,
             header: renamed_header,
         })
@@ -217,17 +283,22 @@ impl MarimoNotebook {
         }
         // The cell name is part of the app cell's identity: the payload of a
         // named cell carries it, and dropping it would rename the rebuilt
-        // `def foo():` to `def _():`. Preserve it, and refuse a name that
-        // cannot form a valid definition (the same rules `cell_update`
-        // applies, so both paths accept exactly the same names).
-        let name = extra
+        // `def foo():` to `def _():`. The payload is not a name the caller is
+        // choosing now, so the permissive payload rules apply: every name an
+        // older version accepted restores, and only `_` / `__` (the anonymous
+        // slot) is dropped. NFKC normalization keeps the stored name equal to
+        // what the parser reports.
+        let restored = match extra
             .get("marimo")
             .and_then(|marimo| marimo.get("name"))
             .and_then(Value::as_str)
-            .map(str::to_string);
-        if let Some(name) = &name {
-            validate_cell_name(name)?;
-        }
+        {
+            Some(raw) => restore_cell_name(raw)?,
+            None => None,
+        };
+        // The name a read reports, and the spelling the `def` line needs.
+        let name = restored.as_ref().map(|name| name.stored.as_str());
+        let header_name = restored.as_ref().map(|name| name.header.as_str());
         // marimo has no ids: a cell's name is the stable reference every
         // tool addresses it by, so two cells under one name make each of
         // those calls ambiguous (marimo itself accepts the file). A repeat
@@ -236,11 +307,11 @@ impl MarimoNotebook {
         // that copy and the restore is a no-op. A different cell under the
         // name is refused.
         let dropped_fields: Vec<String> = extra.into_keys().filter(|key| key != "marimo").collect();
-        if let Some(name) = &name
+        if let Some(name) = name
             && let Some(existing) = self
                 .cells
                 .iter()
-                .position(|cell| cell.marimo_name() == Some(name.as_str()))
+                .position(|cell| cell.marimo_name() == Some(name))
         {
             if self.stored_form_matches(existing, cell_type, source) {
                 return Ok(RestoreOutcome {
@@ -259,12 +330,17 @@ impl MarimoNotebook {
             )));
         }
         check_insert_index(self.cells.len(), index)?;
-        let (cell, meta) = if cell_type == "markdown" {
-            self.new_markdown_cell(source, name.as_deref())
+        let (mut cell, meta) = if cell_type == "markdown" {
+            self.new_markdown_cell(source, header_name)
         } else {
             reject_block_wrapper(source)?;
-            new_app_cell(source, name.as_deref())
+            new_app_cell(source, header_name)
         };
+        if let Some(restored) = &restored {
+            // A compatibility spelling whose NFKC form is a keyword writes
+            // the spelling in the header but stores the name a read reports.
+            set_marimo_name(&mut cell, Some(&restored.stored));
+        }
         self.insert_cell(index, cell, meta);
         self.canonicalize_after_edit(index, None);
         Ok(RestoreOutcome {

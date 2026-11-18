@@ -56,7 +56,17 @@ impl Tpmcp {
         blocking(move || {
             let requested = args.index.unwrap_or(args.cell.index);
             let cell_type = args.cell.cell_type.as_str();
-            let ((index, outcome, notices), new_revision) =
+            // The payload's spelling of the name, for the disclosure below: a
+            // legacy payload may carry the anonymous `__` slot or a
+            // compatibility spelling the parser normalizes.
+            let payload_name = args
+                .cell
+                .extra
+                .get("marimo")
+                .and_then(|marimo| marimo.get("name"))
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let ((index, outcome, restored_name, notices), new_revision) =
                 with_notebook_if_changed(&args.path, &args.revision, |notebook| {
                     let index = requested.min(notebook.cells().len());
                     let before = notebook.cells().len();
@@ -71,7 +81,8 @@ impl Tpmcp {
                     // happen. Report the existing cell's index.
                     if outcome.already_present {
                         let existing = outcome.existing_index.unwrap_or(index);
-                        return Ok(((existing, outcome, Vec::new()), false));
+                        let name = notebook.cells()[existing].marimo_name().map(str::to_string);
+                        return Ok(((existing, outcome, name, Vec::new()), false));
                     }
                     // The same after-mutation fixup every insert runs: a
                     // restored markdown cell needs the `mo` definition, and
@@ -79,11 +90,34 @@ impl Tpmcp {
                     // index is the cell's final position.
                     let notices = notebook.finalize_mutation(index)?;
                     let shift = notebook.cells().len() - before - 1;
-                    Ok(((index + shift, outcome, notices), true))
+                    let at = index + shift;
+                    let name = notebook.cells()[at].marimo_name().map(str::to_string);
+                    Ok(((at, outcome, name, notices), true))
                 })?;
             // The identity is part of the answer: the caller needs to know
             // whether the original id came back or a fresh one was minted.
             let mut notes = Vec::new();
+            // The restored cell must carry the name a read reports, so a
+            // legacy `_`/`__` slot is dropped and a compatibility spelling is
+            // stored normalized; both are disclosed.
+            let name_note = match &payload_name {
+                Some(requested) if Some(requested.as_str()) != restored_name.as_deref() => {
+                    Some(match &restored_name {
+                        Some(restored) => format!(
+                            "the payload's name {requested:?} was normalized to {restored:?} \
+                             (Python normalizes identifiers to NFKC)"
+                        ),
+                        None => format!(
+                            "the payload's name {requested:?} is marimo's anonymous slot, so the \
+                             cell was restored unnamed"
+                        ),
+                    })
+                }
+                _ => None,
+            };
+            if let Some(note) = &name_note {
+                notes.push(note.clone());
+            }
             if outcome.already_present {
                 let id = outcome
                     .id
@@ -161,6 +195,9 @@ impl Tpmcp {
                     if let Some(warning) = &retry_warning {
                         payload["warning"] = json!(warning);
                     }
+                    if let Some(note) = &name_note {
+                        payload["name_note"] = json!(note);
+                    }
                     payload
                 },
             ))
@@ -177,15 +214,15 @@ impl Tpmcp {
                        only; full replace, previous value returned), clear outputs (Jupyter \
                        only), and/or a marimo name (\"\" clears it to def _()). Give cells \
                        (index, Jupyter id or marimo name); omit cells only to clear outputs \
-                       everywhere, since name needs one target. At least one property. A rename \
-                       changes only the def name (decorators, async and annotations stay). \
-                       Jupyter has ids, not names. Jupyter conversions disclose dropped outputs \
-                       and the execution count; a markdown/raw to code conversion that would \
-                       drop attachments is refused unless drop_attachments=true. marimo converts \
-                       code to markdown (wrapping the source in mo.md(...)) and back. Returns the \
-                       new revision. Address by 0-based index, Jupyter id or marimo name; \"2\" \
-                       falls back to an index. Example: {\"cells\": [2], \"clear_outputs\": \
-                       true}.",
+                       everywhere (name needs one target). At least one property. A rename \
+                       changes only the def name (decorators, async and annotations stay; a \
+                       `def` with an inline body is refused). Jupyter has ids, not names. \
+                       Jupyter conversions disclose dropped outputs and the count; a \
+                       markdown/raw to code conversion that would drop attachments is refused \
+                       unless drop_attachments=true. marimo converts code to markdown (wrapping \
+                       the source in mo.md(...)) and back. Returns the new revision. Address by \
+                       0-based index, Jupyter id or marimo name; \"2\" falls back to an index. \
+                       Example: {\"cells\": [2], \"clear_outputs\": true}.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -385,14 +422,25 @@ impl Tpmcp {
                 })
                 .collect();
             let warning_text = (!warning.is_empty()).then(|| warning.join("\n\n"));
-            let summary = match &renamed {
-                Some(outcome) if outcome.renamed => format!(
+            // The answer describes what changed: a name request that was
+            // already satisfied must not hide a conversion (or another
+            // property) that did write. A no-op name alone is the only case
+            // that says nothing was written.
+            let summary = match (&renamed, has_other_property) {
+                (Some(outcome), false) if outcome.renamed => format!(
                     "renamed cell {} (0-based): {} -> {}",
                     outcome.index,
                     name_display(outcome.previous_name.as_deref()),
                     name_display(outcome.name.as_deref()),
                 ),
-                Some(outcome) => match &outcome.name {
+                (Some(outcome), true) if outcome.renamed => format!(
+                    "renamed cell {} (0-based): {} -> {}; updated {} cell(s)",
+                    outcome.index,
+                    name_display(outcome.previous_name.as_deref()),
+                    name_display(outcome.name.as_deref()),
+                    updated.len(),
+                ),
+                (Some(outcome), false) => match &outcome.name {
                     Some(name) => format!(
                         "cell {} (0-based) is already named {name}; nothing was written",
                         outcome.index
@@ -402,7 +450,37 @@ impl Tpmcp {
                         outcome.index
                     ),
                 },
-                None => format!("updated {} cell(s)", updated.len()),
+                _ => format!("updated {} cell(s)", updated.len()),
+            };
+            // A name the parser normalized, and a name request that was
+            // already satisfied alongside another change, are both disclosed
+            // without claiming a write that did not happen (or hiding one
+            // that did).
+            let requested_raw = args.name.as_deref().filter(|name| !name.is_empty());
+            let normalization_note = match (&renamed, requested_raw) {
+                (Some(outcome), Some(requested)) if outcome.name.as_deref() != Some(requested) => {
+                    Some(format!(
+                        "requested name {requested:?} was normalized to {:?} (Python \
+                         normalizes identifiers to NFKC)",
+                        outcome.name.as_deref().unwrap_or("_")
+                    ))
+                }
+                _ => None,
+            };
+            let name_note = match &renamed {
+                Some(outcome) if !outcome.renamed && has_other_property => {
+                    Some(match &outcome.name {
+                        Some(name) => format!(
+                            "name unchanged: cell {} (0-based) was already named {name}",
+                            outcome.index
+                        ),
+                        None => format!(
+                            "name unchanged: cell {} (0-based) was already anonymous",
+                            outcome.index
+                        ),
+                    })
+                }
+                _ => None,
             };
             Ok(mutation_result(
                 args.format,
@@ -418,6 +496,12 @@ impl Tpmcp {
                         // the rename without paying for a second read.
                         parts.push(format!("new header:\n```python\n{}```", outcome.header));
                     }
+                    if let Some(note) = &name_note {
+                        parts.push(note.clone());
+                    }
+                    if let Some(note) = &normalization_note {
+                        parts.push(note.clone());
+                    }
                     if let Some(warning) = &warning_text {
                         parts.push(warning.clone());
                     }
@@ -431,6 +515,11 @@ impl Tpmcp {
                         value["name"] = json!(outcome.name);
                         value["renamed"] = json!(outcome.renamed);
                         value["header"] = json!(outcome.header.trim_end());
+                    }
+                    if let Some(requested) = requested_raw
+                        && normalization_note.is_some()
+                    {
+                        value["requested_name"] = json!(requested);
                     }
                     if let Some(warning) = &warning_text {
                         value["warning"] = json!(warning);

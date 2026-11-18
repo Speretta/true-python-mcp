@@ -342,6 +342,14 @@ fn invalid_names_are_refused() {
         assert!(err, "{name:?} must be refused: {text}");
         assert_eq!(sc["error"], "invalid_input", "{name:?}: {sc}");
     }
+    // F5: the dunder refusal states tpmcp's own rule, not a marimo claim:
+    // `__meta` is a normal, addressable name in a hand-written file.
+    let (err, text, _) = rename(&mut server, &path, &revision, json!(0), "__meta");
+    assert!(err, "{text}");
+    assert!(
+        text.contains("tpmcp does not create dunder cell names"),
+        "{text}"
+    );
     assert_eq!(
         std::fs::read_to_string(&path).must(),
         content,
@@ -643,4 +651,281 @@ fn a_rename_in_the_same_call_follows_the_mo_scaffold() {
     assert_eq!(read["cells"][1]["name"], "prose", "{read}");
     let content = std::fs::read_to_string(&path).must();
     assert!(content.contains("def prose(mo):"), "{content}");
+}
+
+/// N13 (F1): Python normalizes identifiers to NFKC. A full-width spelling of
+/// a reserved name is that name, a full-width duplicate collides with the
+/// existing cell, and a compatibility spelling of a free name is stored in
+/// the form the file reports, with the rewrite disclosed.
+#[test]
+fn names_are_validated_in_the_parser_normal_form() {
+    let dir = temp_dir("marimo-name-nfkc");
+    let content = marimo(&[
+        "@app.cell\ndef sales():\n    total = 1\n    return (total,)",
+        "@app.cell\ndef _(total):\n    print(total)",
+    ]);
+    let path = write(&dir, "nfkc.py", &content);
+    let mut server = Server::start(BIN, &[]);
+    let revision = read_revision(&mut server, &path);
+
+    // Full-width "app" is the reserved name `app`, not a new name.
+    let (err, text, sc) = rename(&mut server, &path, &revision, json!(1), "ａｐｐ");
+    assert!(err, "{text}");
+    assert_eq!(sc["error"], "invalid_input", "{sc}");
+    assert!(text.contains("reserved in a marimo module"), "{text}");
+
+    // Full-width "sales" is the existing name `sales`.
+    let (err, text, _) = rename(&mut server, &path, &revision, json!(1), "ｓａｌｅｓ");
+    assert!(err, "{text}");
+    assert!(text.contains("already uses the name \"sales\""), "{text}");
+
+    // A free compatibility spelling is stored normalized and disclosed in
+    // the markdown answer and on re-read.
+    let (err, text, _) = server.call(
+        "cell_update",
+        json!({"path": path, "cells": [1], "name": "ｓａｌｅｓ２", "revision": revision}),
+    );
+    assert!(!err, "{text}");
+    assert!(text.contains("_ -> sales2"), "{text}");
+    assert!(
+        text.contains("requested name \"ｓａｌｅｓ２\" was normalized to \"sales2\""),
+        "{text}"
+    );
+    let (err, text, read) = server.call("notebook_read", json!({"path": path, "format": "json"}));
+    assert!(!err, "{text}");
+    assert_eq!(read["cells"][1]["name"], "sales2", "{read}");
+    let written = std::fs::read_to_string(&path).must();
+    assert!(written.contains("def sales2("), "{written}");
+    assert!(!written.contains("ｓａｌｅｓ２"), "{written}");
+
+    // The JSON answer carries the requested spelling beside the stored one.
+    let revision = read["revision"].as_str().must().to_string();
+    let (err, text, sc) = rename(&mut server, &path, &revision, json!(0), "ｒｅｐｏｒｔ");
+    assert!(!err, "{text}");
+    assert_eq!(sc["name"], "report", "{sc}");
+    assert_eq!(sc["requested_name"], "ｒｅｐｏｒｔ", "{sc}");
+    assert!(
+        sc["summary"].as_str().must().contains("sales -> report"),
+        "{sc}"
+    );
+}
+
+/// N14 (F2): a satisfied name request is not a write, but a property in the
+/// same call can still write. The summary reports what changed instead of
+/// "nothing was written", and a name no-op is disclosed separately.
+#[test]
+fn a_no_op_name_does_not_hide_a_conversion_that_wrote() {
+    let dir = temp_dir("marimo-name-combined");
+
+    // Same name plus a conversion: the conversion writes.
+    let content = marimo(&["@app.cell\ndef sales():\n    total = 1\n    return (total,)"]);
+    let path = write(&dir, "same.py", &content);
+    let mut server = Server::start(BIN, &[]);
+    let revision = read_revision(&mut server, &path);
+    let (err, text, sc) = server.call(
+        "cell_update",
+        json!({"path": path, "cells": [0], "cell_type": "markdown", "name": "sales",
+               "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["renamed"], false, "{sc}");
+    assert_eq!(sc["name"], "sales", "{sc}");
+    assert_ne!(sc["revision"], revision, "the conversion wrote: {sc}");
+    assert_eq!(
+        sc["summary"], "updated 1 cell(s)",
+        "the summary follows the conversion, not the name no-op: {sc}"
+    );
+    let written = std::fs::read_to_string(&path).must();
+    assert!(written.contains("def sales(mo):"), "{written}");
+    assert!(written.contains("mo.md("), "{written}");
+
+    // Clearing plus a conversion: the rename writes together with it.
+    let content = marimo(&["@app.cell\ndef sales():\n    total = 1\n    return (total,)"]);
+    let path = write(&dir, "clear.py", &content);
+    let revision = read_revision(&mut server, &path);
+    let (err, text, sc) = server.call(
+        "cell_update",
+        json!({"path": path, "cells": [0], "cell_type": "markdown", "name": "",
+               "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["renamed"], true, "{sc}");
+    assert!(
+        sc["summary"]
+            .as_str()
+            .must()
+            .contains("sales -> _; updated 1 cell(s)"),
+        "{sc}"
+    );
+
+    // Clearing an already-anonymous cell plus a conversion: only the
+    // conversion changed, and the markdown answer says the name was already
+    // anonymous without claiming nothing was written.
+    let content = marimo(&["@app.cell\ndef _():\n    total = 1\n    return (total,)"]);
+    let path = write(&dir, "anonymous.py", &content);
+    let revision = read_revision(&mut server, &path);
+    let (err, text, _) = server.call(
+        "cell_update",
+        json!({"path": path, "cells": [0], "cell_type": "markdown", "name": "",
+               "revision": revision}),
+    );
+    assert!(!err, "{text}");
+    assert!(text.contains("updated 1 cell(s)"), "{text}");
+    assert!(!text.contains("nothing was written"), "{text}");
+    assert!(
+        text.contains("name unchanged: cell 1 (0-based) was already anonymous"),
+        "{text}"
+    );
+}
+
+/// N15 (F3): a payload from the previous version still restores. `_`/`__` are
+/// the anonymous slot and are dropped; reserved and dunder names were legal in
+/// an old payload and are written back; a compatibility spelling is normalized
+/// and disclosed. The refusal only applies to a name the caller chooses now.
+#[test]
+fn legacy_restore_names_are_not_refused() {
+    let dir = temp_dir("marimo-legacy-name");
+    let path = write(&dir, "legacy.py", &marimo(&[]));
+    let mut server = Server::start(BIN, &[]);
+
+    let payload = |name: &str| {
+        json!({
+            "index": 0,
+            "cell_type": "code",
+            "source": "x = 1",
+            "extra": {"marimo": {"kind": "cell", "name": name}},
+        })
+    };
+
+    // A legacy `def __()` cell restored from its payload: the anonymous slot
+    // is dropped and said so; the file carries marimo's current `def _()`.
+    let revision = read_revision(&mut server, &path);
+    let (err, text, sc) = server.call(
+        "cell_restore",
+        json!({"path": path, "cell": payload("__"), "revision": revision, "format": "json"}),
+    );
+    assert!(
+        !err,
+        "the only copy of a legacy anonymous cell must restore: {text}"
+    );
+    assert!(
+        sc["name_note"].as_str().must().contains("anonymous slot"),
+        "{sc}"
+    );
+    assert_eq!(sc["idempotent"], false, "{sc}");
+    let (err, text, read) = server.call("notebook_read", json!({"path": path, "format": "json"}));
+    assert!(!err, "{text}");
+    assert!(read["cells"][0]["name"].is_null(), "{read}");
+    assert!(
+        std::fs::read_to_string(&path).must().contains("def _():"),
+        "{read}"
+    );
+
+    // A reserved module name and a dunder name were legal in an old payload:
+    // both restore instead of being refused as a new choice.
+    let revision = read["revision"].as_str().must().to_string();
+    let (err, text, sc) = server.call(
+        "cell_restore",
+        json!({"path": path, "cell": payload("app"), "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "a reserved payload name must restore: {text}");
+    let app = sc["cell"].as_u64().must() as usize;
+    let (err, text, read) = server.call("notebook_read", json!({"path": path, "format": "json"}));
+    assert!(!err, "{text}");
+    assert_eq!(read["cells"][app]["name"], "app", "{read}");
+    assert!(
+        std::fs::read_to_string(&path).must().contains("def app():"),
+        "{read}"
+    );
+
+    let revision = read["revision"].as_str().must().to_string();
+    let (err, text, sc) = server.call(
+        "cell_restore",
+        json!({"path": path, "cell": payload("__foo"), "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "a dunder payload name must restore: {text}");
+    let dunder = sc["cell"].as_u64().must() as usize;
+    let (err, text, read) = server.call("notebook_read", json!({"path": path, "format": "json"}));
+    assert!(!err, "{text}");
+    assert_eq!(read["cells"][dunder]["name"], "__foo", "{read}");
+
+    // A compatibility spelling restores normalized, and the answer says so.
+    let revision = read["revision"].as_str().must().to_string();
+    let (err, text, sc) = server.call(
+        "cell_restore",
+        json!({"path": path, "cell": payload("ｓａｌｅｓ"), "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert!(
+        sc["name_note"]
+            .as_str()
+            .must()
+            .contains("was normalized to \"sales\""),
+        "{sc}"
+    );
+    let sales = sc["cell"].as_u64().must() as usize;
+    let (err, text, read) = server.call("notebook_read", json!({"path": path, "format": "json"}));
+    assert!(!err, "{text}");
+    assert_eq!(read["cells"][sales]["name"], "sales", "{read}");
+    assert!(
+        std::fs::read_to_string(&path)
+            .must()
+            .contains("def sales():"),
+        "{read}"
+    );
+
+    // A compatibility spelling whose NFKC form is a keyword (Python stores
+    // `class`) restores with its spelling in the header, because the
+    // normalized spelling would not parse. A read reports the NFKC name.
+    let revision = read["revision"].as_str().must().to_string();
+    let (err, text, sc) = server.call(
+        "cell_restore",
+        json!({"path": path, "cell": payload("ｃｌａｓｓ"), "revision": revision,
+               "format": "json"}),
+    );
+    assert!(
+        !err,
+        "a payload whose NFKC form is a keyword must restore: {text}"
+    );
+    assert!(
+        sc["name_note"]
+            .as_str()
+            .must()
+            .contains("was normalized to \"class\""),
+        "{sc}"
+    );
+    let keyword = sc["cell"].as_u64().must() as usize;
+    let (err, text, read) = server.call("notebook_read", json!({"path": path, "format": "json"}));
+    assert!(!err, "{text}");
+    assert_eq!(read["cells"][keyword]["name"], "class", "{read}");
+    assert!(
+        std::fs::read_to_string(&path)
+            .must()
+            .contains("def ｃｌａｓｓ("),
+        "{read}"
+    );
+}
+
+/// N16 (F6): a cell whose body starts on the `def` line has no renameable
+/// header; the refusal names that and writes nothing.
+#[test]
+fn an_inline_def_body_cannot_be_renamed() {
+    let dir = temp_dir("marimo-inline-def");
+    let content = marimo(&["@app.cell\ndef _(): return (x,)"]);
+    let path = write(&dir, "inline.py", &content);
+    let mut server = Server::start(BIN, &[]);
+    let revision = read_revision(&mut server, &path);
+
+    let (err, text, sc) = rename(&mut server, &path, &revision, json!(0), "renamed");
+    assert!(err, "{text}");
+    assert_eq!(sc["error"], "invalid_input", "{sc}");
+    assert!(
+        text.contains("header is not a function definition"),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).must(),
+        content,
+        "the refusal must not write"
+    );
 }

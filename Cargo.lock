@@ -3106,6 +3106,7 @@ dependencies = [
  "ty_python_semantic",
  "ty_site_packages",
  "ty_vendored",
+ "unicode-normalization",
 ]
 
 [[package]]

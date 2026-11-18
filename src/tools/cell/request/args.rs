@@ -316,7 +316,8 @@ pub struct CellUpdateArgs {
     #[serde(default)]
     pub clear_outputs: bool,
     /// New marimo cell name (`def name(...)`); "" clears it to `def _()`.
-    /// Needs exactly one cell in `cells`. Jupyter has ids, not names.
+    /// Needs exactly one cell in `cells`. Stored NFKC-normalized (the form
+    /// Python reports); the answer names any change. Jupyter has ids, not names.
     #[serde(default)]
     pub name: Option<String>,
     /// Allow a markdown/raw to code conversion that drops attachments.

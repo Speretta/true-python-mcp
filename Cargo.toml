@@ -59,6 +59,7 @@ ty_python_core = "=0.0.19"
 ty_python_semantic = "=0.0.19"
 ty_site_packages = "=0.0.19"
 ty_vendored = "=0.0.19"
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 proptest = "1"
