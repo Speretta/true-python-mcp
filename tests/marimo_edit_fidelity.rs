@@ -303,6 +303,109 @@ fn new_parameter_after_a_default_keeps_the_file_valid() {
     assert_compiles("default-order", &serialized);
 }
 
+/// The reviewer's regression matrix: the default-dropping loop used to run
+/// over the sorted name order while the list is emitted grouped by kind, so a
+/// positional-only default stayed while a new positional name that sorts
+/// before it was emitted bare (`def _(z=1, /, b)`). Python rejects a bare
+/// positional parameter after a defaulted one, marimo loaded the cell as
+/// unparsable, and `notebook_check` reported a syntax error tpmcp itself could
+/// not repair. Every produced header must compile with `python3`, re-open
+/// through `open()` byte-exact, and carry no `syntax-error` finding.
+#[test]
+fn positional_defaults_before_upstream_names_stay_valid() {
+    let cases = [
+        (
+            "pos-only-default",
+            "@app.cell\ndef _(z=1, /):\n",
+            "y = z + 1",
+            "y = z + b",
+            "def _(z, /, b):\n",
+        ),
+        (
+            "pos-only-default-upstream",
+            "@app.cell\ndef _(a=1, /):\n",
+            "y = a + 1",
+            "y = a + A",
+            "def _(a, /, A):\n",
+        ),
+        (
+            "multiple-defaults",
+            "@app.cell\ndef _(a=1, /, b=1):\n",
+            "y = a + b",
+            "y = a + b + A",
+            "def _(a, /, A, b=1):\n",
+        ),
+        (
+            "mixed-sections",
+            "@app.cell\ndef _(z=1, /, a=2):\n",
+            "y = a + z",
+            "y = a + z + A",
+            "def _(z, /, A, a=2):\n",
+        ),
+        (
+            "pos-only-bare-before-pos-or-kw-default",
+            "@app.cell\ndef _(b, /, a=1):\n",
+            "y = a + b",
+            "y = a + b + z",
+            "def _(b, /, a, z):\n",
+        ),
+        (
+            "varargs",
+            "@app.cell\ndef _(a=1, /, *args):\n",
+            "y = a + args[0]",
+            "y = a + args[0] + Z",
+            "def _(a, /, Z, *args):\n",
+        ),
+        (
+            "kwargs",
+            "@app.cell\ndef _(a=1, /, **kwargs):\n",
+            "y = a + kwargs.get(\"k\", 0)",
+            "y = a + kwargs.get(\"k\", 0) + A",
+            "def _(a, /, A, **kwargs):\n",
+        ),
+        (
+            "keyword-only-default",
+            "@app.cell\ndef _(*, a: int = 1):\n",
+            "y = a + 1",
+            "y = a + extra",
+            "def _(*, a: int = 1, extra):\n",
+        ),
+        (
+            "keyword-only-side",
+            "@app.cell\ndef _(a=1, *, b=2):\n",
+            "y = a + b",
+            "y = a + b + A",
+            "def _(A, a=1, *, b=2):\n",
+        ),
+    ];
+    for (tag, header, before, after, expected) in cases {
+        let src = single_cell_file(header, before);
+        let mut notebook = open(&src).must();
+        notebook.set_source(0, after).must();
+        let serialized = notebook.serialize();
+        assert!(
+            serialized.contains(expected),
+            "{tag}: expected {expected:?} in {serialized}"
+        );
+        // Any header the rebuild produces must survive `open()` byte-exact:
+        // a header tpmcp cannot re-read is a header it cannot repair.
+        let reopened = open(&serialized).must();
+        assert_eq!(
+            reopened.serialize(),
+            serialized,
+            "{tag}: the rebuilt header does not round-trip through open()"
+        );
+        assert!(
+            !reopened
+                .check()
+                .iter()
+                .any(|finding| finding.code == "syntax-error"),
+            "{tag}: notebook_check reports a syntax error\n{serialized}"
+        );
+        assert_compiles(tag, &serialized);
+    }
+}
+
 /// A minimal marimo file around one app cell. `header` is the decorator and
 /// def lines (ending in `:\n`); `body` is the dedented cell body.
 fn single_cell_file(header: &str, body: &str) -> String {

@@ -6,6 +6,8 @@
 //! cells); parsed files serialize from their captured bytes and never pass
 //! through this module.
 
+use std::ops::Range;
+
 use ruff_python_ast::{Expr, Stmt};
 use ruff_python_parser::parse_module;
 use ruff_text_size::Ranged;
@@ -422,6 +424,20 @@ impl EmittedParam<'_> {
     }
 }
 
+/// Python's required group order in a parameter list: positional-only (before
+/// `/`), positional-or-keyword, `*args`, keyword-only (after `*` or `*args`),
+/// `**kwargs`. Sorting by this rank puts the list in its emission order and
+/// keeps the caller's sorted name order inside each section.
+fn emission_rank(kind: ParamKind) -> u8 {
+    match kind {
+        ParamKind::PositionalOnly => 0,
+        ParamKind::PositionalOrKeyword => 1,
+        ParamKind::VarArgs => 2,
+        ParamKind::KeywordOnly => 3,
+        ParamKind::KwArgs => 4,
+    }
+}
+
 /// The source text a rebuilt parameter emits: its retained text with or
 /// without the default, or the bare new name. A retained range always comes
 /// from the parser over this signature's probe, so `unwrap_or` is a guard
@@ -461,15 +477,27 @@ fn emitted_text<'a>(signature: &'a HeaderSignature, parameter: &EmittedParam<'a>
 /// `canonicalize_edited_cells` skips this function when the name multiset is
 /// unchanged, so that trivia survives a body-only edit.
 ///
-/// Python rejects a positional parameter without a default after one with a
-/// default, and sorting can produce exactly that, so earlier positional
-/// defaults are dropped and their annotations kept: a file that compiles
-/// beats a verbatim default. Keyword-only parameters may follow a defaulted
-/// one legally, so their defaults are never dropped for ordering.
+/// Python rejects a positional parameter without a default that follows one
+/// with a default, and emitting the sections in kind order can produce exactly
+/// that, so the rule is applied over the emitted list: every positional
+/// parameter before the last bare one in the combined positional section
+/// (positional-only, then positional-or-keyword) is emitted without its
+/// default and with its annotation kept. A file that compiles beats a verbatim
+/// default. Keyword-only parameters may follow a defaulted one legally, and a
+/// variadic parameter is never positional, so neither loses a default to
+/// ordering.
 ///
-/// A header that does not parse is kept verbatim: rewriting it from scratch
-/// would silently drop decorators, `async` or annotations, and the next
-/// `notebook_check` surfaces any signature drift instead.
+/// The rebuilt header is parsed (`header` plus a throwaway `pass` body) before
+/// it is returned, so a shape the file could not be re-opened with is never
+/// written. The fallback when the preserved text does not reassemble is the
+/// same names and markers emitted bare, which is always valid Python and loses
+/// only annotations and defaults; when even that fails, the original header is
+/// kept (it parsed by the guard above). tpmcp therefore never writes a header
+/// it cannot re-open.
+///
+/// An input header that does not parse is kept verbatim: rewriting it from
+/// scratch would silently drop decorators, `async` or annotations, and the
+/// next `notebook_check` surfaces any signature drift instead.
 fn rebuild_header(header: &str, params: &[&str]) -> String {
     let Some(signature) = HeaderSignature::parse(header) else {
         return header.to_string();
@@ -522,70 +550,110 @@ fn rebuild_header(header: &str, params: &[&str]) -> String {
             }
         })
         .collect();
-    // Python rejects a positional parameter without a default after one with
-    // a default; sorting can produce exactly that, so earlier positional
-    // defaults are dropped and the annotations kept. Keyword-only parameters
-    // may freely follow a defaulted one, so their defaults stay.
-    if let Some(last_bare) = emitted
+    // Python rejects a positional parameter without a default that follows
+    // one with a default, and the emission order below groups by kind, so the
+    // rule is applied over that order, never over the caller's sorted name
+    // order. Sorting by `emission_rank` makes the combined positional section
+    // (positional-only, then positional-or-keyword) a contiguous prefix whose
+    // order is exactly what the list emits; every parameter before the last
+    // bare one is emitted without its default and keeps its annotation.
+    // Keyword-only parameters may freely follow a defaulted one, and a
+    // variadic parameter is not positional, so neither loses a default here.
+    emitted.sort_by_key(|parameter| emission_rank(parameter.kind));
+    let positional_len = emitted
         .iter()
-        .rposition(|parameter| parameter.positional() && !parameter.has_default)
+        .take_while(|parameter| parameter.positional())
+        .count();
+    if let Some(last_bare) = emitted[..positional_len]
+        .iter()
+        .rposition(|parameter| !parameter.has_default)
     {
         for parameter in &mut emitted[..last_bare] {
-            if parameter.positional() {
-                parameter.has_default = false;
-            }
+            parameter.has_default = false;
         }
     }
 
-    let mut list: Vec<&str> = Vec::with_capacity(emitted.len() + 2);
-    for parameter in emitted
-        .iter()
-        .filter(|parameter| parameter.kind == ParamKind::PositionalOnly)
-    {
-        list.push(emitted_text(&signature, parameter));
-    }
-    if emitted
-        .iter()
-        .any(|parameter| parameter.kind == ParamKind::PositionalOnly)
-    {
-        list.push("/");
-    }
-    for parameter in emitted
-        .iter()
-        .filter(|parameter| parameter.kind == ParamKind::PositionalOrKeyword)
-    {
-        list.push(emitted_text(&signature, parameter));
-    }
-    let vararg = emitted
-        .iter()
-        .find(|parameter| parameter.kind == ParamKind::VarArgs);
-    if let Some(parameter) = vararg {
-        list.push(emitted_text(&signature, parameter));
-    }
-    let keyword_only: Vec<_> = emitted
-        .iter()
-        .filter(|parameter| parameter.kind == ParamKind::KeywordOnly)
-        .collect();
-    if vararg.is_none() && !keyword_only.is_empty() {
-        list.push("*");
-    }
-    for parameter in keyword_only {
-        list.push(emitted_text(&signature, parameter));
-    }
-    if let Some(parameter) = emitted
-        .iter()
-        .find(|parameter| parameter.kind == ParamKind::KwArgs)
-    {
-        list.push(emitted_text(&signature, parameter));
-    }
+    // Never write a header the file cannot be re-opened with: the preserved
+    // text is valid for every signature the parser accepts, but it is kept
+    // verbatim, so the assembled header is parsed before it is returned. The
+    // fallback is the same names and markers emitted bare, which is always
+    // valid Python and loses only annotations and defaults; the original
+    // header is the last resort, and it parsed by the guard at the top.
+    let list = parameter_list(&emitted, Some(&signature));
+    let bare = parameter_list(&emitted, None);
+    first_parsing(header, &signature.range, &[list, bare]).unwrap_or_else(|| header.to_string())
+}
 
+/// The parameter list text in emission order with its markers: the
+/// positional-only section, its `/` marker, the positional-or-keyword
+/// parameters, `*args`, a bare `*` opening the keyword-only section when no
+/// `*args` does, the keyword-only parameters, and `**kwargs`.
+/// `signature: None` emits every name bare (name only), the last-resort shape
+/// [`rebuild_header`] falls back to when the preserved text does not
+/// reassemble into a parseable header.
+fn parameter_list<'a>(
+    emitted: &'a [EmittedParam<'a>],
+    signature: Option<&'a HeaderSignature>,
+) -> Vec<&'a str> {
+    let mut list = Vec::with_capacity(emitted.len() + 2);
+    for (index, parameter) in emitted.iter().enumerate() {
+        let text = match signature {
+            Some(signature) => emitted_text(signature, parameter),
+            None => parameter.name,
+        };
+        match parameter.kind {
+            ParamKind::PositionalOnly => {
+                list.push(text);
+                // The `/` marker closes the positional-only section.
+                let ends_section = !matches!(
+                    emitted.get(index + 1).map(|next| next.kind),
+                    Some(ParamKind::PositionalOnly)
+                );
+                if ends_section {
+                    list.push("/");
+                }
+            }
+            ParamKind::KeywordOnly => {
+                // A bare `*` introduces the keyword-only section unless
+                // `*args` already did.
+                let opens_section = index == 0
+                    || !matches!(
+                        emitted[index - 1].kind,
+                        ParamKind::VarArgs | ParamKind::KeywordOnly
+                    );
+                if opens_section {
+                    list.push("*");
+                }
+                list.push(text);
+            }
+            ParamKind::PositionalOrKeyword | ParamKind::VarArgs | ParamKind::KwArgs => {
+                list.push(text)
+            }
+        }
+    }
+    list
+}
+
+/// Splice a parameter list into a header: the text before the parameter list,
+/// the list in parentheses, and the text after it (the return annotation).
+fn assemble(header: &str, range: &Range<usize>, list: &[&str]) -> String {
     let mut rebuilt = String::with_capacity(header.len() + list.len() * 2);
-    rebuilt.push_str(&header[..start]);
+    rebuilt.push_str(&header[..range.start]);
     rebuilt.push('(');
     rebuilt.push_str(&list.join(", "));
     rebuilt.push(')');
-    rebuilt.push_str(&header[end..]);
+    rebuilt.push_str(&header[range.end..]);
     rebuilt
+}
+
+/// The first candidate assembly the parser accepts, or `None` when none does.
+/// Every header [`rebuild_header`] returns passes through here, so a header
+/// the file cannot be re-opened with is never written.
+fn first_parsing(header: &str, range: &Range<usize>, lists: &[Vec<&str>]) -> Option<String> {
+    lists
+        .iter()
+        .map(|list| assemble(header, range, list))
+        .find(|candidate| HeaderSignature::parse(candidate).is_some())
 }
 
 /// Whether marimo's serializer separates the trailing `return` with a blank
@@ -732,7 +800,9 @@ pub(super) fn strip_hide_code(header: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::rebuild_header;
+    use super::{first_parsing, rebuild_header};
+    use crate::notebook::marimo::check::header::{HeaderSignature, parse_params};
+    use tpmcp_test_support::Must;
 
     /// A header the parser rejects is kept byte-for-byte: a from-scratch
     /// rewrite would silently drop decorators, `async` or annotations, and
@@ -743,5 +813,145 @@ mod tests {
         assert_eq!(rebuild_header(broken, &["a"]), broken);
         let no_def = "@app.cell\n";
         assert_eq!(rebuild_header(no_def, &["a"]), no_def);
+    }
+
+    /// The reviewer's regression: `def _(z=1, /)` plus a body that references
+    /// the new name `b` used to emit `def _(z=1, /, b)`, because the
+    /// default-dropping loop ran over the sorted name order instead of the
+    /// emission order. Python rejects a bare positional after a default, so
+    /// marimo loaded the cell as unparsable. The rule now runs over the
+    /// emitted list: the combined positional section (positional-only, then
+    /// positional-or-keyword) drops every default before its last bare
+    /// parameter, while keyword-only defaults survive.
+    #[test]
+    fn positional_defaults_drop_in_emission_order() {
+        let cases: [(&str, &[&str], &str); 10] = [
+            (
+                "@app.cell\ndef _(z=1, /):\n",
+                &["b", "z"],
+                "@app.cell\ndef _(z, /, b):\n",
+            ),
+            (
+                "@app.cell\ndef _(a=1, /):\n",
+                &["A", "a"],
+                "@app.cell\ndef _(a, /, A):\n",
+            ),
+            (
+                "@app.cell\ndef _(a=1, /, b=1):\n",
+                &["A", "a", "b"],
+                "@app.cell\ndef _(a, /, A, b=1):\n",
+            ),
+            (
+                "@app.cell\ndef _(z=1, /, a=2):\n",
+                &["A", "a", "z"],
+                "@app.cell\ndef _(z, /, A, a=2):\n",
+            ),
+            (
+                "@app.cell\ndef _(b, /, a=1):\n",
+                &["a", "b", "z"],
+                "@app.cell\ndef _(b, /, a, z):\n",
+            ),
+            (
+                "@app.cell\ndef _(a=1, /, *args):\n",
+                &["A", "B", "Z", "a", "args"],
+                "@app.cell\ndef _(a, /, A, B, Z, *args):\n",
+            ),
+            (
+                "@app.cell\ndef _(a=1, /, **kwargs):\n",
+                &["A", "a", "kwargs"],
+                "@app.cell\ndef _(a, /, A, **kwargs):\n",
+            ),
+            (
+                "@app.cell\ndef _(*, a: int = 1):\n",
+                &["a", "extra"],
+                "@app.cell\ndef _(*, a: int = 1, extra):\n",
+            ),
+            (
+                "@app.cell\ndef _(a=1, *, b=2):\n",
+                &["A", "a", "b"],
+                "@app.cell\ndef _(A, a=1, *, b=2):\n",
+            ),
+            (
+                "@app.cell\ndef _(a=1, b=2):\n",
+                &["a", "b", "z"],
+                "@app.cell\ndef _(a, b, z):\n",
+            ),
+        ];
+        for (header, params, expected) in cases {
+            let rebuilt = rebuild_header(header, params);
+            assert_eq!(rebuilt, expected, "header {header:?} with {params:?}");
+            assert!(
+                HeaderSignature::parse(&rebuilt).is_some(),
+                "unparseable rebuild {rebuilt:?}"
+            );
+        }
+    }
+
+    /// Every header the rebuild produces parses, whatever the retained kinds
+    /// and the name set: the guarantee is that tpmcp never writes a header it
+    /// cannot re-open. `params` is sorted like the graph summary hands it
+    /// over, so the new positional names cover the upstream-shifted
+    /// (uppercase) and downstream cases.
+    #[test]
+    fn every_rebuilt_header_parses() {
+        let headers = [
+            "@app.cell\ndef _():\n",
+            "@app.cell\ndef _(a):\n",
+            "@app.cell\ndef _(a=1):\n",
+            "@app.cell\ndef _(a, /):\n",
+            "@app.cell\ndef _(a=1, /):\n",
+            "@app.cell\ndef _(b, /, a=1):\n",
+            "@app.cell\ndef _(a=1, /, b=2):\n",
+            "@app.cell\ndef _(a=1, /, *args):\n",
+            "@app.cell\ndef _(a=1, /, **kwargs):\n",
+            "@app.cell\ndef _(a, /, b, *args, c=1, **kwargs):\n",
+            "@app.cell\ndef _(*args):\n",
+            "@app.cell\ndef _(*args, a=1):\n",
+            "@app.cell\ndef _(*, a):\n",
+            "@app.cell\ndef _(*, a=1):\n",
+            "@app.cell\ndef _(*, a: int = 1, b):\n",
+            "@app.cell\ndef _(a=1, *, b=2):\n",
+            "@app.cell\nasync def _(a=1, /, b=2) -> None:\n",
+        ];
+        let name_sets: [&[&str]; 7] = [
+            &[],
+            &["a"],
+            &["A"],
+            &["A", "B", "Z"],
+            &["a", "b"],
+            &["A", "a", "b", "args", "kwargs"],
+            &["A", "B", "Z", "args", "kwargs", "extra"],
+        ];
+        for header in headers {
+            for names in name_sets {
+                let mut params: Vec<&str> = names.to_vec();
+                params.sort_unstable();
+                let rebuilt = rebuild_header(header, &params);
+                assert!(
+                    HeaderSignature::parse(&rebuilt).is_some(),
+                    "header {header:?} with {params:?} rebuilt to unparseable {rebuilt:?}"
+                );
+                let mut bound = parse_params(&rebuilt);
+                bound.sort_unstable();
+                assert_eq!(bound, params, "rebuilt {rebuilt:?}");
+            }
+        }
+    }
+
+    /// The safety net itself: a candidate list that does not assemble into a
+    /// parseable header is skipped, and the caller is told when none does, so
+    /// [`rebuild_header`] can keep the original header instead of writing a
+    /// shape the file cannot be re-opened with.
+    #[test]
+    fn an_unparseable_candidate_falls_back_to_the_next_shape() {
+        let header = "@app.cell\ndef _(x):\n";
+        let range = HeaderSignature::parse(header).must().range.clone();
+        let rebuilt = first_parsing(header, &range, &[vec!["a=1", "b"], vec!["a", "b"]]).must();
+        assert_eq!(rebuilt, "@app.cell\ndef _(a, b):\n");
+        assert_eq!(
+            first_parsing(header, &range, &[vec!["a=1", "b"]]),
+            None,
+            "a header no candidate can repair must report None"
+        );
     }
 }
