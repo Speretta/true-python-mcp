@@ -117,7 +117,7 @@ fn write_cell_markdown(
         let _ = write!(out, " · name {name}");
     }
     out.push('\n');
-    write_source_block(out, &cell.cell_type, &lines, detail);
+    write_source_block(out, &cell.cell_type, &source, &lines, detail);
     write_outputs(out, cell, detail, with_outputs, output_limit);
 }
 
@@ -153,14 +153,23 @@ fn outline_first_line(source: &str) -> &str {
 
 /// Append the fenced source block of a cell; full detail numbers each line
 /// (the numbers `cell_set_source` line ranges refer to), brief shows the
-/// first [`BRIEF_SOURCE_LINES`] lines raw.
-fn write_source_block(out: &mut String, cell_type: &str, lines: &[&str], detail: Detail) {
+/// first [`BRIEF_SOURCE_LINES`] lines raw. The fence outgrows any backtick
+/// run in the source, so a cell that itself contains a fence cannot close
+/// the block early.
+fn write_source_block(
+    out: &mut String,
+    cell_type: &str,
+    source: &str,
+    lines: &[&str],
+    detail: Detail,
+) {
     let language = match cell_type {
         "code" => "python",
         "markdown" => "markdown",
         _ => "text",
     };
-    let _ = writeln!(out, "```{language}");
+    let fence = code_fence(source);
+    let _ = writeln!(out, "{fence}{language}");
     let shown = match detail {
         Detail::Full => lines.len(),
         Detail::Brief | Detail::Outline => lines.len().min(BRIEF_SOURCE_LINES),
@@ -182,7 +191,8 @@ fn write_source_block(out: &mut String, cell_type: &str, lines: &[&str], detail:
             lines.len() - shown
         );
     }
-    out.push_str("```\n");
+    out.push_str(&fence);
+    out.push('\n');
 }
 
 /// Unified diff between two source texts, used by `cell_edit`.
@@ -269,7 +279,7 @@ pub fn markdown_export(notebook: &AnyNotebook) -> (String, Vec<String>) {
 /// The shortest backtick fence `source` cannot close from the inside: at
 /// least three backticks, one more than the longest backtick run in the
 /// source (CommonMark's rule for fenced blocks).
-fn code_fence(source: &str) -> String {
+pub(crate) fn code_fence(source: &str) -> String {
     let longest_run = source
         .split(|character: char| character != '`')
         .map(str::len)

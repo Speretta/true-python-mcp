@@ -79,4 +79,7 @@ impl Window {
 
 mod view;
 
+// A machine payload embedded in a markdown answer must close its own fence,
+// never the content's: the shortest fence is computed from the payload.
+pub(crate) use view::code_fence;
 pub use view::{cell_markdown, markdown_export, notebook_json, notebook_markdown, unified_diff};

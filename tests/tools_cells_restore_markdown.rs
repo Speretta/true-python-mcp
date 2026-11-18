@@ -116,43 +116,6 @@ fn cell_restore_keeps_raw_cell_attachments() {
     );
 }
 
-/// N3: the default markdown delete answer carries a metadata line and an
-/// outputs summary; the JSON answer remains the full restore payload.
-#[test]
-fn cell_delete_markdown_shows_metadata_and_outputs() {
-    let dir = temp_dir("delete-markdown-payload");
-    let path = dir.join("nb.ipynb");
-    std::fs::write(
-        &path,
-        serde_json::to_string(&json!({
-            "cells": [
-                {
-                    "cell_type": "code", "execution_count": 2, "id": "keep1",
-                    "metadata": {"tags": ["keep"]},
-                    "outputs": [{"output_type": "stream", "name": "stdout", "text": ["hi\n"]}],
-                    "source": ["print(\"hi\")"]
-                }
-            ],
-            "metadata": {}, "nbformat": 4, "nbformat_minor": 5
-        }))
-        .must(),
-    )
-    .must();
-    let mut server = Server::start(BIN, &[]);
-    let (_, _, sc) = server.call("notebook_read", json!({"path": path, "format": "json"}));
-    let revision = sc["revision"].as_str().must().to_string();
-
-    let (err, text, _) = server.call(
-        "cell_delete",
-        json!({"path": path, "cells": [0], "revision": revision}),
-    );
-    assert!(!err, "{text}");
-    assert!(text.contains("outputs(1): stream(stdout)"), "{text}");
-    assert!(text.contains("metadata: {\"tags\":[\"keep\"]}"), "{text}");
-    assert!(text.contains("print(\"hi\")"), "{text}");
-    assert!(text.contains("exec 2"), "{text}");
-}
-
 /// N9: restoring the same named marimo payload twice must not create two
 /// `def foo()` cells. The second restore is the no-op its own earlier copy
 /// deserves: it reports already_present without writing, and the notebook has

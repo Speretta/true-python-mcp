@@ -11,9 +11,6 @@
 
 use rmcp::handler::server::router::tool::ToolRouter;
 
-use serde_json::Value;
-
-use crate::notebook::Cell;
 use crate::server::Tpmcp;
 
 mod edit;
@@ -47,25 +44,4 @@ fn preview_line(line: Option<&str>) -> Option<String> {
     } else {
         line.to_string()
     })
-}
-
-/// One metadata line for the markdown delete answer. Small objects are shown
-/// whole; a large one is summarized by its keys, and the JSON answer is the
-/// place to get the full value.
-fn metadata_line(cell: &Cell) -> Option<String> {
-    const MAX_CHARS: usize = 300;
-    let metadata = cell.extra.get("metadata")?;
-    let Value::Object(map) = metadata else {
-        return Some(format!("metadata: {metadata}"));
-    };
-    let text = metadata.to_string();
-    if text.len() <= MAX_CHARS {
-        return Some(format!("metadata: {text}"));
-    }
-    let keys: Vec<&str> = map.keys().map(String::as_str).collect();
-    Some(format!(
-        "metadata: {} key(s) [{}]; use format=json for the full object",
-        keys.len(),
-        keys.join(", ")
-    ))
 }

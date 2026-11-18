@@ -12,6 +12,15 @@ release.
   unaffected. The `cell_update` tool surface only gains an optional property.
   `RenameOutcome` and `AnyNotebook::rename_cell` are additive.
 
+### Fixed
+
+- `cell_delete`'s default markdown answer now embeds the full restore payload
+  in one fenced JSON block: the same `deleted` array the JSON answer returns,
+  so `cell_restore` works without switching format. The metadata summary is
+  gone (the payload carries it), the human part stays brief, and a cell source
+  containing a backtick fence grows its own fence instead of closing the block
+  early.
+
 ## [0.3.3] - 2026-11-12
 
 **Pre-1.0 surface release.** The patch number is a project decision, not a

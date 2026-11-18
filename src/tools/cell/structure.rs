@@ -8,12 +8,12 @@ use serde_json::{Value, json};
 use crate::error::Error;
 use crate::fs;
 use crate::notebook::Notebook;
-use crate::render::{self, Detail, WithOutputs};
+use crate::render::{self, Detail, Format, WithOutputs};
 use crate::server::Tpmcp;
 use crate::tools::{blocking, mutation_result, with_notebook};
 
 use super::request::{resolve_index, resolve_indices};
-use super::{CellDeleteArgs, CellDuplicateArgs, CellInsertArgs, CellMoveArgs, metadata_line};
+use super::{CellDeleteArgs, CellDuplicateArgs, CellInsertArgs, CellMoveArgs};
 
 #[tool_router(router = cell_insert_router, vis = "pub")]
 impl Tpmcp {
@@ -149,15 +149,15 @@ impl Tpmcp {
 
     #[tool(
         title = "Delete Cells",
-        description = "Delete one or more cells permanently. The JSON answer returns each \
-                       deleted cell's full restore payload (source plus id, metadata, outputs, \
-                       execution_count, attachments; marimo kind/name); pass one entry to \
-                       cell_restore to re-create it. cell_insert cannot write outputs or reuse \
-                       the id, and cell_move moves without deleting. Every reference resolves \
-                       against the notebook before the call; cells are removed together and \
-                       later cells shift down, and listing the same cell twice is an error. \
-                       Returns the new revision. Address by 0-based index, Jupyter id or marimo name; \
-                       \"2\" falls back to an index. Example: {\"cells\": [2]}.",
+        description = "Delete one or more cells permanently. Every answer carries each deleted \
+                       cell's full restore payload (source plus id, metadata, outputs, \
+                       execution_count, attachments; marimo kind/name); markdown also embeds \
+                       it in a fenced JSON block; pass one entry to cell_restore. cell_insert \
+                       cannot write outputs or reuse the id, and cell_move moves without \
+                       deleting. References resolve against the pre-call notebook; cells are \
+                       removed together, later cells shift down, and a duplicate reference is \
+                       an error. Returns the new revision. Address by 0-based index, Jupyter id \
+                       or marimo name; \"2\" falls back to an index. Example: {\"cells\": [2]}.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -193,21 +193,19 @@ impl Tpmcp {
                         );
                         let source = cell.source_text().to_string();
                         let cell_type = cell.cell_type.clone();
-                        // The markdown view is readable, not the machine
-                        // payload: source, id, execution count, an outputs
-                        // summary and the metadata summary. The JSON answer
-                        // above carries the full extras cell_restore needs.
-                        let mut block = render::cell_markdown(
+                        // The human view stays readable and brief: the
+                        // header names the cell, the source is truncated at
+                        // the brief limit, and the outputs are a summary.
+                        // The fenced payload below is the only complete
+                        // representation, so the source is never rendered
+                        // twice in full.
+                        let block = render::cell_markdown(
                             index,
                             &cell,
-                            Detail::Full,
+                            Detail::Brief,
                             WithOutputs::Summary,
                             None,
                         );
-                        if let Some(metadata) = metadata_line(&cell) {
-                            block.push_str(&metadata);
-                            block.push('\n');
-                        }
                         rendered.push(block);
                         deleted.push(json!({
                             "index": index,
@@ -220,14 +218,41 @@ impl Tpmcp {
                     rendered.reverse();
                     Ok((deleted, rendered))
                 })?;
-            Ok(mutation_result(
-                args.format,
-                format!("deleted {} cell(s) (0-based indexes)", deleted.len()),
-                &args.path,
-                &new_revision,
-                || (!rendered.is_empty()).then(|| rendered.join("\n\n")),
-                || json!({"deleted": deleted}),
-            ))
+            let count = deleted.len();
+            // One payload object for both formats: the JSON answer returns
+            // it, and the default markdown answer embeds the same bytes in
+            // one fenced block so a caller can restore without switching
+            // format. The fence is computed from the payload because a
+            // cell's source can itself contain a backtick fence.
+            let payload = json!({"deleted": deleted});
+            let summary = format!("deleted {count} cell(s) (0-based indexes)");
+            Ok(match args.format {
+                Format::Markdown => {
+                    let body = payload.to_string();
+                    let fence = render::code_fence(&body);
+                    let extra = format!(
+                        "{}\n\nrestore payloads (pass one `deleted` entry to cell_restore):\n\
+                         {fence}json\n{body}\n{fence}",
+                        rendered.join("\n\n").trim_end()
+                    );
+                    mutation_result(
+                        args.format,
+                        summary,
+                        &args.path,
+                        &new_revision,
+                        || Some(extra),
+                        || Value::Null,
+                    )
+                }
+                Format::Json => mutation_result(
+                    args.format,
+                    summary,
+                    &args.path,
+                    &new_revision,
+                    || None,
+                    || payload,
+                ),
+            })
         })
         .await
     }
