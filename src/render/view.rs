@@ -8,7 +8,7 @@ use similar::{ChangeTag, TextDiff};
 use crate::notebook::{AnyNotebook, Cell, Notebook, SourceText};
 
 use super::output::{self, summarize, write_outputs};
-use super::{Detail, Window, WithOutputs, inline_value};
+use super::{Detail, Window, WithOutputs, inline_reference, inline_value};
 
 const BRIEF_SOURCE_LINES: usize = 40;
 /// Rough markdown overhead per cell (header line, source fences, output
@@ -156,10 +156,10 @@ fn write_cell_markdown(
     let lines = crate::fs::logical_lines(&source);
     let _ = write!(out, " · {} lines", lines.len());
     if let Some(id) = cell.id() {
-        let _ = write!(out, " · id {}", inline_value(id));
+        let _ = write!(out, " · id {}", inline_reference(id));
     }
     if let Some(name) = cell.marimo_name() {
-        let _ = write!(out, " · name {}", inline_value(name));
+        let _ = write!(out, " · name {}", inline_reference(name));
     }
     out.push('\n');
     write_source_block(out, &cell.cell_type, &source, &lines, detail, hint);
@@ -178,7 +178,7 @@ fn write_cell_outline(out: &mut String, index: usize, cell: &Cell) {
         let _ = write!(out, " ({})", inline_value(kind));
     }
     if let Some(name) = cell.marimo_name() {
-        let _ = write!(out, " · name {}", inline_value(name));
+        let _ = write!(out, " · name {}", inline_reference(name));
     }
     let _ = writeln!(out, " · {line_count} lines · {first}");
 }

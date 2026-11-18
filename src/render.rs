@@ -23,16 +23,23 @@ mod output;
 
 pub use diagnostics::{Lint, diagnostic_line, diagnostics_markdown, finding_line};
 
-/// Maximum characters of a notebook-derived value shown inline in a markdown
+/// Maximum characters of a prose or label value shown inline in a markdown
 /// header or summary; longer values are cut and marked with `...`.
 const INLINE_VALUE_CHARS: usize = 80;
 
-/// A one-line, fence-safe form of a notebook-derived value for a markdown
-/// header or output summary. Backticks, control characters (including CR and
-/// LF) and the Unicode line separators become spaces, and the result is
-/// capped, so a value stored in a file can never open or close a fence or
-/// push the rest of the line out of view. Ordinary values pass through
-/// unchanged.
+/// A fence-safe inline reference: replaces backticks, control characters
+/// (including CR and LF) and the Unicode line separators with spaces. It
+/// never truncates, because an id or marimo name is an address: a caller
+/// copies it back into `cell_delete`, `cell_update` or a navigation call,
+/// and a cut reference would not resolve. Use [`inline_value`] for prose.
+pub(crate) fn inline_reference(value: &str) -> Cow<'_, str> {
+    sanitize_inline(value)
+}
+
+/// A fence-safe inline form for prose and labels: the same character
+/// replacement as [`inline_reference`] plus an [`INLINE_VALUE_CHARS`] cap
+/// with `...`, so one file value cannot push the rest of the line out of
+/// view. Not for ids or marimo names; use [`inline_reference`] there.
 pub(crate) fn inline_value(value: &str) -> Cow<'_, str> {
     let mut count = 0;
     let mut unsafe_seen = false;
@@ -52,6 +59,20 @@ pub(crate) fn inline_value(value: &str) -> Cow<'_, str> {
         out.push(if is_inline_unsafe(ch) { ' ' } else { ch });
     }
     Cow::Owned(out)
+}
+
+/// Replace every character that can end the current line or start or close
+/// a backtick fence inside it.
+fn sanitize_inline(value: &str) -> Cow<'_, str> {
+    if !value.chars().any(is_inline_unsafe) {
+        return Cow::Borrowed(value);
+    }
+    Cow::Owned(
+        value
+            .chars()
+            .map(|ch| if is_inline_unsafe(ch) { ' ' } else { ch })
+            .collect(),
+    )
 }
 
 /// True for a character that can end the current line or start/close a
@@ -122,3 +143,28 @@ mod view;
 // never the content's: the shortest fence is computed from the payload.
 pub use view::{cell_markdown, markdown_export, notebook_json, notebook_markdown, unified_diff};
 pub(crate) use view::{cell_markdown_for_delete, code_fence};
+
+#[cfg(test)]
+mod tests {
+    use super::{inline_reference, inline_value};
+
+    #[test]
+    fn inline_reference_sanitizes_but_never_truncates() {
+        let long = "a".repeat(120);
+        let reference = inline_reference(&long);
+        assert_eq!(&*reference, long.as_str());
+        let forged = "x`y\nz\u{2028}w";
+        let sanitized = inline_reference(forged);
+        assert_eq!(&*sanitized, "x y z w");
+    }
+
+    #[test]
+    fn inline_value_caps_prose_but_keeps_short_values() {
+        let long = "a".repeat(120);
+        let capped = inline_value(&long);
+        assert_eq!(capped.chars().count(), 83);
+        assert!(capped.ends_with("..."));
+        let short = inline_value("code");
+        assert_eq!(&*short, "code");
+    }
+}
