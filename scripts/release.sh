@@ -7,9 +7,12 @@
 #   breaking change ("type!:" in the subject, or a "BREAKING CHANGE:" or
 #   "Bump: major" footer)          -> major (asks first while below 1.0)
 #
-# Steps: bump the version in Cargo.toml and Cargo.lock, put a new section
-# at the top of CHANGELOG.md, commit as "chore(release): vX.Y.Z" and add
-# an annotated tag.
+# Steps: bump the version in Cargo.toml and Cargo.lock, publish the pending
+# `## [Unreleased]` section (renamed in place at its current position) or
+# insert a new section at the top of CHANGELOG.md, commit as
+# "chore(release): vX.Y.Z" and add an annotated tag. The current Cargo.toml
+# version must already carry its matching vX.Y.Z tag: without it the range
+# would silently include commits that are already released.
 #
 # Message parsing uses only bash builtins (case patterns and parameter
 # expansion) - no regex tools, no character ranges - so it is fast and no
@@ -43,6 +46,16 @@ fi
 
 last_tag="$(git describe --tags --abbrev=0 2>/dev/null || true)"
 if [ -n "$last_tag" ]; then
+    # The released version and the last tag must agree. When the current
+    # Cargo.toml version is not tagged, the range silently includes commits
+    # that are already released under it (the v0.3.3 case before this check:
+    # `--dry-run` proposed v1.0.0 from the v0.3.2 range).
+    if ! git rev-parse -q --verify "refs/tags/v$current" >/dev/null; then
+        echo "release: Cargo.toml is $current but tag v$current does not exist." >&2
+        echo "release: the range from $last_tag would include commits already released under v$current." >&2
+        echo "release: tag the commit whose Cargo.toml is $current as v$current, then retry." >&2
+        exit 1
+    fi
     range="$last_tag..HEAD"
     if [ -z "$(git rev-list "$range")" ]; then
         echo "release: no commits since $last_tag, nothing to do" >&2
@@ -151,24 +164,89 @@ if [ ! -f CHANGELOG.md ]; then
         printf '%s\n' "${section[@]}"
     } >CHANGELOG.md
 else
-    # Insert the section above the first "## [" heading.
-    out=()
-    inserted=false
+    # A pending `## [Unreleased]` block is published in place: its heading is
+    # renamed to the new version and the generated commit groups are appended
+    # to its body, so a manual note is never left below the released section.
+    # Without such a block, insert a fresh section above the first `## [`
+    # heading.
+    lines=()
     while IFS= read -r line || [ -n "$line" ]; do
-        if ! $inserted; then
-            case "$line" in
+        lines+=("$line")
+    done <CHANGELOG.md
+    count=${#lines[@]}
+    first=-1
+    for ((i = 0; i < count; i++)); do
+        case "${lines[$i]}" in
+            "## ["*)
+                first=$i
+                break
+                ;;
+        esac
+    done
+    if [ "$first" -ge 0 ] && [ "${lines[$first]}" = "## [Unreleased]" ]; then
+        # The block runs to the next `## [` heading (or the end), minus its
+        # trailing blank lines and leading blank lines.
+        end=$count
+        for ((i = first + 1; i < count; i++)); do
+            case "${lines[$i]}" in
                 "## ["*)
-                    out+=("${section[@]}")
-                    inserted=true
+                    end=$i
+                    break
                     ;;
             esac
+        done
+        body_end=$end
+        while [ "$body_end" -gt "$((first + 1))" ] && [ -z "${lines[$((body_end - 1))]}" ]; do
+            body_end=$((body_end - 1))
+        done
+        body_start=$((first + 1))
+        while [ "$body_start" -lt "$body_end" ] && [ -z "${lines[$body_start]}" ]; do
+            body_start=$((body_start + 1))
+        done
+        generated=("${section[@]:2}")
+        gen_count=${#generated[@]}
+        while [ "$gen_count" -gt 0 ] && [ -z "${generated[$((gen_count - 1))]}" ]; do
+            gen_count=$((gen_count - 1))
+        done
+        out=()
+        for ((i = 0; i < first; i++)); do
+            out+=("${lines[$i]}")
+        done
+        out+=("## [$next] - $today" "")
+        for ((i = body_start; i < body_end; i++)); do
+            out+=("${lines[$i]}")
+        done
+        if [ "$gen_count" -gt 0 ]; then
+            out+=("")
+            for ((i = 0; i < gen_count; i++)); do
+                out+=("${generated[$i]}")
+            done
         fi
-        out+=("$line")
-    done <CHANGELOG.md
-    if ! $inserted; then
-        out+=("" "${section[@]}")
+        out+=("")
+        for ((i = end; i < count; i++)); do
+            out+=("${lines[$i]}")
+        done
+        printf '%s\n' "${out[@]}" >CHANGELOG.md
+    else
+        # Insert the full section above the first "## [" heading.
+        out=()
+        inserted=false
+        while IFS= read -r line || [ -n "$line" ]; do
+            if ! $inserted; then
+                case "$line" in
+                    "## ["*)
+                        out+=("${section[@]}")
+                        inserted=true
+                        ;;
+                esac
+            fi
+            out+=("$line")
+        done <CHANGELOG.md
+        if ! $inserted; then
+            out+=("" "${section[@]}")
+        fi
+        printf '%s\n' "${out[@]}" >CHANGELOG.md
     fi
-    printf '%s\n' "${out[@]}" >CHANGELOG.md
 fi
 
 # Swap the exact version line in Cargo.toml (no pattern matching).
