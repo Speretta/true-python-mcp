@@ -103,8 +103,16 @@ pub struct CellDeleteArgs {
     pub format: Format,
 }
 
-/// One deleted-cell payload.
-#[derive(Debug, schemars::JsonSchema)]
+/// One deleted-cell payload, exactly as `cell_delete` emits it.
+///
+/// Strict on purpose: a `notebook_read` cell object has nearly the same top
+/// level, with `id`, `execution_count`, `outputs`, `line_count` and the
+/// marimo name beside `cell_type` and `source`. Accepting it would drop those
+/// fields silently and restore a cell with empty outputs and metadata, so an
+/// unknown field is refused by name and the schema advertises
+/// `additionalProperties: false` to match the runtime.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct DeletedCell {
     /// Index the cell had when it was deleted (0-based).
     #[serde(default)]
@@ -119,47 +127,10 @@ pub struct DeletedCell {
     pub extra: BTreeMap<String, Value>,
 }
 
-// The strict mirror [`DeletedCell`] deserializes through. Unknown top-level
-// fields are refused because a `notebook_read` cell object has almost the
-// same shape: its `id`, `metadata`, `outputs`, `execution_count` and
-// `attachments` sit at the top level instead of inside `extra`, and
-// accepting it silently restored a cell with those fields empty.
-//
-// `deny_unknown_fields` MUST sit on this mirror, not on `DeletedCell`: the
-// schemars derive on the schema-bearing type would translate the attribute
-// into `additionalProperties: false`, changing the advertised tool surface
-// bytes that `the tool-surface golden` pins. The runtime
-// behaviour is identical.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StrictDeletedCell {
-    #[serde(default)]
-    index: usize,
-    cell_type: CellType,
-    source: String,
-    #[serde(default)]
-    extra: BTreeMap<String, Value>,
-}
-
-impl<'de> Deserialize<'de> for DeletedCell {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        let strict = StrictDeletedCell::deserialize(deserializer)?;
-        Ok(Self {
-            index: strict.index,
-            cell_type: strict.cell_type,
-            source: strict.source,
-            extra: strict.extra,
-        })
-    }
-}
-
 impl DeletedCell {
-    /// The placeholder used when a rejected payload could not be parsed. The
-    /// recorded error is returned before the file is opened, so the fields are
-    /// never read.
+    /// The placeholder carried while `CellRestoreArgs::payload_error` holds
+    /// the refusal. The handler returns that error before the file is opened,
+    /// so these fields are never read.
     fn rejected() -> Self {
         Self {
             index: 0,
@@ -189,8 +160,8 @@ pub struct CellRestoreArgs {
     #[serde(default)]
     pub format: Format,
     /// A `cell` payload rejected before the call: the handler returns it as
-    /// `invalid_input` and never touches the file. Schema-invisible, so the
-    /// advertised tool surface is unchanged.
+    /// `invalid_input` and never touches the file. Not an argument: it is
+    /// hidden from the schema and filled only by the custom [`Deserialize`].
     #[schemars(skip)]
     payload_error: Option<String>,
 }

@@ -190,6 +190,35 @@ fn descriptions_stay_short() {
     }
 }
 
+/// The restore payload is strict in both directions: the advertised schema
+/// says additionalProperties: false, so a client validates the same shape the
+/// runtime enforces and a notebook_read cell object cannot pass.
+#[test]
+fn cell_restore_payload_schema_is_strict() {
+    let mut server = Server::start(BIN, &[]);
+    let tools = server.tools();
+    let restore = tools["tools"]
+        .as_array()
+        .must()
+        .iter()
+        .find(|tool| tool["name"] == "cell_restore")
+        .must();
+    let cell = &restore["inputSchema"]["properties"]["cell"];
+    let reference = cell["$ref"].as_str().must();
+    let definition = reference.rsplit('/').next().must();
+    let schema = &restore["inputSchema"]["$defs"][definition];
+    assert_eq!(schema["additionalProperties"], false, "{schema}");
+    let properties = schema["properties"].as_object().must();
+    assert_eq!(
+        properties.len(),
+        4,
+        "exactly the cell_delete entry fields: {schema}"
+    );
+    for name in ["index", "cell_type", "source", "extra"] {
+        assert!(properties.contains_key(name), "missing {name}: {schema}");
+    }
+}
+
 #[test]
 fn file_move_description_keeps_the_transfer_contract() {
     let mut server = Server::start(BIN, &["--file-tools"]);

@@ -12,21 +12,30 @@ use crate::tools::{blocking, mutation_result, with_notebook, with_notebook_if_ch
 
 use super::request::{CellRestoreArgs, CellUpdateArgs, resolve_indices};
 
+/// The caveat a successful restore carries when the target stores no identity
+/// a repeat can match, so a second call with the same payload inserts another
+/// copy: a Jupyter file without cell ids, a payload without a usable id, or an
+/// anonymous marimo cell.
+const RETRY_DUPLICATES: &str = "warning: a repeat of this restore inserts a second copy: this \
+     target has no cell identity to match the payload (Jupyter without cell ids, a payload \
+     without an id, or an anonymous marimo cell)";
+
 #[tool_router(router = cell_restore_router, vis = "pub")]
 impl Tpmcp {
     #[tool(
         title = "Restore Deleted Cell",
-        description = "Restore a cell deleted by cell_delete: pass one entry of the deleted \
-                       payload back unchanged, or adjust it deliberately. Jupyter keeps source, \
-                       metadata, outputs, execution_count and attachments, and reuses the \
-                       deleted id when it is still free (otherwise a fresh id is minted and \
-                       reported), so a restore never creates a duplicate id. marimo rebuilds an \
-                       app code or markdown cell from the source and keeps the cell name; a \
-                       name already used by another cell is refused, and a setup/function/class \
-                       block is refused. Inserts at index (0-based; default the recorded index, \
-                       clamped to the notebook length). Returns the new revision. This is the \
-                       only tool that restores stored outputs. Example: {\"cell\": <one deleted \
-                       entry>, \"index\": 2}.",
+        description = "Restore a cell deleted by cell_delete: pass exactly one deleted-array entry \
+                       unchanged. Restoring a cell already present is a no-op (nothing written); an \
+                       id taken by another cell reports taken_id and no-ops when an identical cell \
+                       exists, else inserts a copy under a fresh id; a payload without extra restores \
+                       empty outputs/metadata. Jupyter keeps source, metadata, outputs, \
+                       execution_count and attachments, and reuses the deleted id when free. marimo \
+                       rebuilds an app code or markdown cell under its name: identical content is \
+                       the same no-op, otherwise the name is refused, as is a block cell. Where no \
+                       id can match (nbformat < 4.5, id-less payload, anonymous marimo) a retried \
+                       restore duplicates; the answer warns. Inserts at index (0-based; default the \
+                       recorded one, clamped). Returns the new revision. The only tool that \
+                       restores stored outputs. Example: {\"cell\": <one deleted entry>, \"index\": 2}.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -76,19 +85,29 @@ impl Tpmcp {
             // whether the original id came back or a fresh one was minted.
             let mut notes = Vec::new();
             if outcome.already_present {
-                notes.push(match &outcome.id {
-                    Some(id) => format!(
-                        "already present: cell {index} (0-based) already has this content under \
-                         id {id}; nothing was inserted, nothing was written, and the revision \
-                         did not change"
-                    ),
-                    None => format!(
-                        "already present: cell {index} (0-based) already has this content; \
-                         nothing was inserted, nothing was written, and the revision did not \
-                         change"
-                    ),
-                });
-            } else if let Some(id) = &outcome.id {
+                let id = outcome
+                    .id
+                    .as_deref()
+                    .map(|id| format!(" under id {id}"))
+                    .unwrap_or_default();
+                let taken = outcome
+                    .taken_id
+                    .as_deref()
+                    .map(|taken| format!("; the payload id {taken} belongs to a different cell"))
+                    .unwrap_or_default();
+                notes.push(format!(
+                    "already present: cell {index} (0-based) already has this content{id}{taken}; \
+                     nothing was inserted, nothing was written, and the revision did not change"
+                ));
+            } else if !outcome.idempotent {
+                // The inserted copy has no identity the payload can match on a
+                // retry, so say so instead of leaving the caller to discover
+                // the duplicate.
+                notes.push(RETRY_DUPLICATES.to_string());
+            }
+            if let Some(id) = &outcome.id
+                && !outcome.already_present
+            {
                 notes.push(if outcome.id_reused {
                     format!("id: {id} (reused)")
                 } else if let Some(taken) = &outcome.taken_id {
@@ -113,6 +132,8 @@ impl Tpmcp {
             let already_present = outcome.already_present;
             let taken_id = outcome.taken_id.clone();
             let dropped = outcome.dropped_fields.clone();
+            let idempotent = outcome.idempotent;
+            let retry_warning = (!outcome.idempotent).then(|| RETRY_DUPLICATES.to_string());
             let summary = if already_present {
                 format!(
                     "cell {index} (0-based, {cell_type}) is already present; nothing was written"
@@ -127,7 +148,7 @@ impl Tpmcp {
                 &new_revision,
                 || warning.clone(),
                 || {
-                    json!({
+                    let mut payload = json!({
                         "cell": index,
                         "cell_type": cell_type,
                         "id": id,
@@ -135,7 +156,12 @@ impl Tpmcp {
                         "already_present": already_present,
                         "taken_id": taken_id,
                         "dropped_fields": dropped,
-                    })
+                        "idempotent": idempotent,
+                    });
+                    if let Some(warning) = &retry_warning {
+                        payload["warning"] = json!(warning);
+                    }
+                    payload
                 },
             ))
         })

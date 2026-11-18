@@ -49,11 +49,16 @@ impl JupyterNotebook {
     /// Restore a cell deleted by `cell_delete` from its payload. Every field
     /// the cell type allows is kept verbatim; a field it cannot store is
     /// listed in the outcome instead of being injected into an invalid cell.
-    /// The deleted id is reused when it is still free (nbformat 4.5+). A
-    /// payload whose cell is already present under that id is a no-op: the
-    /// outcome reports `already_present` and no cell is inserted, so restoring
-    /// the same entry twice cannot duplicate it. An id already taken by a
-    /// DIFFERENT cell, an unusable id, or a file without ids gets a fresh one.
+    /// The deleted id is reused when it is still free (nbformat 4.5+).
+    ///
+    /// A repeat restore is a no-op: the payload's own cell when the id is
+    /// free, or, when the id is taken by a DIFFERENT cell, an identical cell
+    /// already in the notebook (the copy the first restore inserted). The
+    /// outcome reports `already_present` and nothing is inserted, so the same
+    /// entry cannot be duplicated twice. A payload with no usable id (a file
+    /// without ids, or an id-less entry) has nothing a repeat can match: the
+    /// restore inserts and sets `idempotent: false`, and the tool discloses
+    /// that a retry duplicates.
     pub fn restore_cell(
         &mut self,
         index: usize,
@@ -116,29 +121,48 @@ impl JupyterNotebook {
         let mut id = None;
         let mut id_reused = false;
         let mut taken_id = None;
+        // A usable payload id is the only identity a repeat can match; the
+        // tool reports that a retried restore duplicates when there is none.
+        let idempotent = payload_id.is_some();
         if self.nbformat_minor() >= 5 {
             // A second restore of the same entry must not add a copy. Compare
-            // against the cell this payload WOULD store, so the payload's own
-            // defaults (metadata/outputs/execution_count) count.
-            if let Some(payload) = &payload_id
-                && let Some(existing_index) = self
+            // against the cell this payload WOULD store (`keep` carries the
+            // payload's own defaults: metadata/outputs/execution_count).
+            if let Some(payload) = &payload_id {
+                let owner = self
                     .cells
                     .iter()
-                    .position(|cell| cell.id() == Some(payload.as_str()))
-            {
-                let mut candidate = keep.clone();
-                candidate.insert("id".into(), Value::String(payload.clone()));
-                if same_cell(&self.cells[existing_index], cell_type, source, &candidate) {
+                    .position(|cell| cell.id() == Some(payload.as_str()));
+                let existing = match owner {
+                    // The id still belongs to the payload's cell.
+                    Some(index) if same_content(&self.cells[index], cell_type, source, &keep) => {
+                        Some(index)
+                    }
+                    // The id belongs to a DIFFERENT cell: a repeat of the
+                    // payload lands on the copy an earlier restore inserted
+                    // under a fresh id, so match that copy by its content.
+                    Some(_) => self
+                        .cells
+                        .iter()
+                        .position(|cell| same_content(cell, cell_type, source, &keep)),
+                    None => None,
+                };
+                if let Some(existing) = existing {
+                    let stored_id = self.cells[existing].id().map(str::to_string);
                     return Ok(RestoreOutcome {
-                        id: Some(payload.clone()),
-                        id_reused: true,
+                        id_reused: stored_id.as_deref() == Some(payload.as_str()),
+                        id: stored_id,
                         dropped_fields,
                         already_present: true,
-                        existing_index: Some(existing_index),
-                        taken_id: None,
+                        existing_index: Some(existing),
+                        taken_id: (self.cells[existing].id() != Some(payload.as_str()))
+                            .then(|| payload.clone()),
+                        idempotent: true,
                     });
                 }
-                taken_id = Some(payload.clone());
+                if owner.is_some() {
+                    taken_id = Some(payload.clone());
+                }
             }
             let chosen = match &payload_id {
                 Some(payload) if taken_id.is_none() => {
@@ -165,6 +189,7 @@ impl JupyterNotebook {
             already_present: false,
             existing_index: None,
             taken_id,
+            idempotent,
         })
     }
 
@@ -211,30 +236,36 @@ impl JupyterNotebook {
     }
 }
 
-/// Whether `existing` is exactly the cell a restore payload would store: the
-/// same type, the same source text and the same extras. The comparison is on
-/// the stored form, not the JSON representation: a notebook may hold the
-/// source as one string while a restored cell holds canonical lines, and an
-/// nbformat default the existing cell omits (`metadata`, `outputs`,
-/// `execution_count`) counts as equal. Any other difference means the id
-/// belongs to a different cell, so the restore must mint a fresh id.
-fn same_cell(
+/// Whether `existing` stores exactly the cell a restore payload describes:
+/// the same type, the same source text and the same extras. `content` is the
+/// stored form without its `id`, and the existing side ignores `id` too,
+/// because the copy an earlier restore inserted carries a fresh one. The
+/// comparison is on the stored form, not the JSON representation: a notebook
+/// may hold the source as one string while a restored cell holds canonical
+/// lines, and an nbformat default the existing cell omits (`metadata`,
+/// `outputs`, `execution_count`) counts as equal. Any other difference means
+/// the cell is a different one.
+fn same_content(
     existing: &Cell,
     cell_type: &str,
     source: &str,
-    extra: &BTreeMap<String, Value>,
+    content: &BTreeMap<String, Value>,
 ) -> bool {
     if existing.cell_type != cell_type || existing.source_text().as_ref() != source {
         return false;
     }
-    for (key, value) in extra {
+    for (key, value) in content {
         match existing.extra.get(key) {
             Some(stored) if stored == value => {}
             None if is_default_field(key, value) => {}
             _ => return false,
         }
     }
-    existing.extra.keys().all(|key| extra.contains_key(key))
+    existing
+        .extra
+        .keys()
+        .filter(|key| key.as_str() != "id")
+        .all(|key| content.contains_key(key))
 }
 
 /// An nbformat default a valid notebook always carries but a hand-written

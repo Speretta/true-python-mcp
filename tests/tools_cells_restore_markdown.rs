@@ -154,10 +154,12 @@ fn cell_delete_markdown_shows_metadata_and_outputs() {
 }
 
 /// N9: restoring the same named marimo payload twice must not create two
-/// `def foo()` cells. The second restore is refused because the name is
-/// taken, and the notebook has no multiple-definitions finding.
+/// `def foo()` cells. The second restore is the no-op its own earlier copy
+/// deserves: it reports already_present without writing, and the notebook has
+/// no multiple-definitions finding. A payload with the same name and a
+/// different body is still refused.
 #[test]
-fn marimo_restore_refuses_a_taken_cell_name() {
+fn marimo_restore_treats_its_own_copy_as_already_present() {
     let dir = temp_dir("marimo-name-taken");
     let path = dir.join("named.py");
     let original = "import marimo\n\n__generated_with = \"0.25.2\"\napp = marimo.App()\n\n\n@app.cell\ndef foo():\n    x = 1\n    return (x,)\n\n\n@app.cell\ndef _(x):\n    y = x + 1\n    return (y,)\n\n\n@app.cell\ndef _(y):\n    print(y)\n    return\n\n\nif __name__ == \"__main__\":\n    app.run()\n";
@@ -181,24 +183,56 @@ fn marimo_restore_refuses_a_taken_cell_name() {
     );
     assert!(!err, "{text}");
     assert_eq!(sc["dropped_fields"], json!([]), "{sc}");
-    let revision = sc["revision"].as_str().must().to_string();
+    assert_eq!(sc["already_present"], false, "{sc}");
+    let first_revision = sc["revision"].as_str().must().to_string();
+    let after_first = std::fs::read(&path).must();
 
-    // The same payload again would create a second def foo().
+    // The same payload again is the cell that is already there, not a second
+    // def foo(): the no-op names the index and keeps the revision.
     let (err, text, sc) = server.call(
         "cell_restore",
-        json!({"path": path, "cell": payload, "revision": revision, "format": "json"}),
+        json!({"path": path, "cell": payload, "revision": first_revision, "format": "json"}),
     );
-    assert!(err, "a taken marimo cell name must refuse: {text}");
-    assert_eq!(sc["error"], "invalid_input", "{sc}");
-    assert!(text.contains("already exists"), "{text}");
-    assert!(text.contains("multiple-definitions"), "{text}");
-
+    assert!(!err, "its own copy must be a no-op: {text}");
+    assert_eq!(sc["already_present"], true, "{sc}");
+    assert_eq!(sc["cell"], 0, "{sc}");
+    assert_eq!(
+        sc["revision"], first_revision,
+        "the no-op must not change the revision"
+    );
+    assert!(
+        sc["summary"].as_str().must().contains("is already present"),
+        "{sc}"
+    );
+    assert_eq!(
+        std::fs::read(&path).must(),
+        after_first,
+        "the no-op must not write"
+    );
     let restored = std::fs::read_to_string(&path).must();
     assert_eq!(
         restored.matches("def foo():").count(),
         1,
         "only one named cell is written: {restored}"
     );
+
+    // A different body under the same name is still a second `def foo()`.
+    let mut renamed = payload;
+    renamed["source"] = json!("x = 2");
+    let (err, text, sc) = server.call(
+        "cell_restore",
+        json!({"path": path, "cell": renamed, "revision": first_revision, "format": "json"}),
+    );
+    assert!(err, "a taken marimo cell name must refuse: {text}");
+    assert_eq!(sc["error"], "invalid_input", "{sc}");
+    assert!(text.contains("already exists"), "{text}");
+    assert!(text.contains("multiple-definitions"), "{text}");
+    assert_eq!(
+        std::fs::read(&path).must(),
+        after_first,
+        "the file must not change"
+    );
+
     let (err, text, sc) = server.call("notebook_check", json!({"path": path, "format": "json"}));
     assert!(!err, "{text}");
     let codes: Vec<&str> = sc["findings"]

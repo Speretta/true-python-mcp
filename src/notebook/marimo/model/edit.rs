@@ -62,10 +62,14 @@ impl MarimoNotebook {
     /// Restore a cell deleted by `cell_delete`. marimo has no ids, metadata
     /// objects or outputs: an app code or markdown cell is rebuilt from the
     /// payload's source, and a named cell keeps its `def name()` wrapper.
-    /// A name already used by another cell is refused, because two
-    /// `def name()` cells are a marimo multiple-definitions error; a setup,
-    /// function, class, unparsable or broken block is refused because
-    /// rebuilding its body would silently change its kind.
+    /// The name is the identity a repeat can match: an identical cell under it
+    /// is the earlier restore and answers `already_present`, while a different
+    /// cell under the name is refused, because two `def name()` cells are a
+    /// marimo multiple-definitions error. A setup, function, class, unparsable
+    /// or broken block is refused because rebuilding its body would silently
+    /// change its kind. An anonymous cell has no identity to match, so the
+    /// outcome sets `idempotent: false` and the tool warns that a retry adds a
+    /// second copy.
     pub(crate) fn restore_cell(
         &mut self,
         index: usize,
@@ -111,15 +115,28 @@ impl MarimoNotebook {
                  to rebuild a cell with that name"
             )));
         }
-        // marimo has no ids: a cell's `def name()` is its identity. A second
-        // cell with the same name is a graph error (multiple-definitions), so
-        // refuse instead of writing a notebook marimo will not run as-is.
+        // marimo has no ids: a cell's `def name()` is its identity, so a
+        // second cell with the same name is a graph error
+        // (multiple-definitions). A repeat restore of the SAME cell must not
+        // fail on its own earlier copy: when the cell under that name stores
+        // the payload's body, it is that copy and the restore is a no-op. A
+        // different cell under the name is refused.
+        let dropped_fields: Vec<String> = extra.into_keys().filter(|key| key != "marimo").collect();
         if let Some(name) = &name
-            && self
+            && let Some(existing) = self
                 .cells
                 .iter()
-                .any(|cell| cell.marimo_name() == Some(name.as_str()))
+                .position(|cell| cell.marimo_name() == Some(name.as_str()))
         {
+            if self.stored_form_matches(existing, cell_type, source) {
+                return Ok(RestoreOutcome {
+                    dropped_fields,
+                    already_present: true,
+                    existing_index: Some(existing),
+                    idempotent: true,
+                    ..RestoreOutcome::default()
+                });
+            }
             return Err(Error::invalid_input(format!(
                 "a marimo cell named {name:?} already exists; restoring this payload would \
                  create a second `def {name}()` and marimo would report multiple-definitions. \
@@ -136,9 +153,21 @@ impl MarimoNotebook {
         self.insert_cell(index, cell, meta);
         self.canonicalize_after_edit(index, None);
         Ok(RestoreOutcome {
-            dropped_fields: extra.into_keys().filter(|key| key != "marimo").collect(),
+            dropped_fields,
+            // An anonymous cell has no identity: a repeat cannot match it.
+            idempotent: name.is_some(),
             ..RestoreOutcome::default()
         })
+    }
+
+    /// Whether cell `index` already stores what a restore payload would
+    /// rebuild: an app cell of the same type with the same body. The payload's
+    /// name found it; the kind check keeps a function or class block that
+    /// happens to reuse the name from passing as the app cell.
+    fn stored_form_matches(&self, index: usize, cell_type: &str, source: &str) -> bool {
+        matches!(self.metas[index].kind, Kind::AppCell)
+            && self.cells[index].cell_type == cell_type
+            && self.cells[index].source_text().as_ref() == source
     }
 
     /// marimo stores no outputs: the note a search with an output scope

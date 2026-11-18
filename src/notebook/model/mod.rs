@@ -27,7 +27,8 @@ pub struct DuplicateOutcome {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RestoreOutcome {
     /// The Jupyter id of the restored cell; `None` for a file without ids
-    /// (nbformat < 4.5) and for marimo.
+    /// (nbformat < 4.5) and for marimo. On an [`Self::already_present`] no-op
+    /// it is the id of the cell that already holds the payload.
     pub id: Option<String>,
     /// Whether the deleted cell's own id was reused. False when a fresh id
     /// was minted because the old one was taken or unusable, and false when
@@ -36,14 +37,23 @@ pub struct RestoreOutcome {
     /// Payload fields the format cannot store on this cell type. They were
     /// dropped, never silently.
     pub dropped_fields: Vec<String>,
-    /// The payload cell was already present under the payload's id, so the
-    /// restore was a no-op: nothing was inserted, nothing was written, and
-    /// the revision did not change.
+    /// The payload cell was already present under the payload's id, or (with
+    /// the id taken) an identical cell was already there, so the restore was
+    /// a no-op: nothing was inserted, nothing was written, and the revision
+    /// did not change.
     pub already_present: bool,
     /// 0-based index of the cell that already matches the payload, when
     /// `already_present`.
     pub existing_index: Option<usize>,
-    /// The payload's id already belongs to a cell with different contents, so
-    /// the restored cell was inserted as a copy under a fresh id.
+    /// The payload's id is already used by a different cell, so it was not
+    /// available as this cell's identity. When `already_present`, the match
+    /// was found by content and that other cell keeps its own id; otherwise a
+    /// copy was inserted under a fresh id.
     pub taken_id: Option<String>,
+    /// Whether repeating this restore with the same payload is a no-op.
+    /// False when the target carries no identity a repeat can match (a
+    /// Jupyter file without cell ids, a payload without a usable id, or an
+    /// anonymous marimo cell): such a retry inserts a second copy, and the
+    /// tool reports the caveat.
+    pub idempotent: bool,
 }

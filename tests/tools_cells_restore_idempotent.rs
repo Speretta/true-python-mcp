@@ -178,31 +178,262 @@ fn a_second_restore_of_the_same_payload_is_a_reported_no_op() {
         after_first,
         "the second call must not write"
     );
+}
 
-    // A different cell already holds the payload's id: the restore keeps the
-    // current behavior (a copy under a fresh id) and names the taken id.
-    let mut taken = payload;
-    taken["extra"]["id"] = json!("other");
+/// The payload's id belongs to a different cell: the first restore inserts one
+/// copy under a fresh id and names the taken id, and repeating it finds that
+/// copy by its stored form. One cell is added in total, and the no-op names
+/// both the taken id and the copy's index.
+#[test]
+fn a_taken_id_retry_finds_the_copy_the_first_restore_inserted() {
+    let dir = temp_dir("restore-taken-id");
+    let path = dir.join("nb.ipynb");
+    write_notebook(&path);
+    let mut server = Server::start(BIN, &[]);
+    let (_, _, sc) = server.call("notebook_read", json!({"path": path, "format": "json"}));
+    let revision = sc["revision"].as_str().must().to_string();
+    let (err, text, sc) = server.call(
+        "cell_delete",
+        json!({"path": path, "cells": [0], "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    let mut payload = sc["deleted"][0].clone();
+    let revision = sc["revision"].as_str().must().to_string();
+    // The deleted id now belongs to the other cell.
+    payload["extra"]["id"] = json!("other");
+
     let (err, text, sc) = server.call(
         "cell_restore",
-        json!({"path": path, "cell": taken, "revision": first_revision, "format": "json"}),
+        json!({"path": path, "cell": payload, "revision": revision, "format": "json"}),
     );
     assert!(!err, "{text}");
     assert_eq!(sc["already_present"], false, "{sc}");
     assert_eq!(sc["id_reused"], false, "{sc}");
     assert_eq!(sc["taken_id"], "other", "{sc}");
-    assert_ne!(sc["id"], "other", "{sc}");
-    let raw: Value = serde_json::from_str(&std::fs::read_to_string(&path).must()).must();
+    let fresh = sc["id"].as_str().must().to_string();
+    assert_ne!(fresh, "other", "a fresh id must not collide: {sc}");
+    assert_eq!(sc["idempotent"], true, "{sc}");
+    let first_revision = sc["revision"].as_str().must().to_string();
+    let after_first = std::fs::read(&path).must();
+    let raw: Value = serde_json::from_slice(&after_first).must();
     let ids: Vec<&str> = raw["cells"]
         .as_array()
         .must()
         .iter()
         .map(|cell| cell["id"].as_str().must())
         .collect();
-    assert_eq!(ids.len(), 3, "a differing cell is still restored: {raw}");
     assert_eq!(
-        ids.iter().filter(|id| **id == "other").count(),
-        1,
-        "the taken id stays unique: {ids:?}"
+        ids,
+        [fresh.as_str(), "other"],
+        "one copy at the recorded index: {raw}"
+    );
+
+    let (err, text, sc) = server.call(
+        "cell_restore",
+        json!({"path": path, "cell": payload, "revision": first_revision, "format": "json"}),
+    );
+    assert!(!err, "a retry must not add a copy: {text}");
+    assert_eq!(sc["already_present"], true, "{sc}");
+    assert_eq!(sc["cell"], 0, "the copy keeps its index: {sc}");
+    assert_eq!(sc["id"], fresh, "the no-op names the copy's id: {sc}");
+    assert_eq!(
+        sc["taken_id"], "other",
+        "the no-op names the taken id: {sc}"
+    );
+    assert_eq!(
+        sc["revision"], first_revision,
+        "the revision must not change"
+    );
+    let warning = sc["summary"].as_str().must();
+    assert!(warning.contains("is already present"), "{sc}");
+    assert_eq!(
+        std::fs::read(&path).must(),
+        after_first,
+        "the retry must not write"
+    );
+    let raw: Value = serde_json::from_slice(&std::fs::read(&path).must()).must();
+    assert_eq!(
+        raw["cells"].as_array().must().len(),
+        2,
+        "exactly one cell was added in total: {raw}"
+    );
+}
+
+/// A payload without `extra` is the minimal cell_delete entry: it restores a
+/// code cell with empty outputs and metadata, mints an id on nbformat 4.5, and
+/// says that a retry cannot be recognized, so a second call adds a copy.
+#[test]
+fn a_partial_payload_restores_empty_extras_and_warns_on_a_retry() {
+    let dir = temp_dir("restore-partial-payload");
+    let path = dir.join("nb.ipynb");
+    write_notebook(&path);
+    let mut server = Server::start(BIN, &[]);
+    let (_, _, sc) = server.call("notebook_read", json!({"path": path, "format": "json"}));
+    let revision = sc["revision"].as_str().must().to_string();
+    let partial = json!({"cell_type": "code", "source": "print(1)"});
+
+    let (err, text, sc) = server.call(
+        "cell_restore",
+        json!({"path": path, "cell": partial, "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["already_present"], false, "{sc}");
+    assert_eq!(sc["dropped_fields"], json!([]), "{sc}");
+    assert_eq!(sc["taken_id"], Value::Null, "{sc}");
+    assert_eq!(
+        sc["idempotent"], false,
+        "a payload without an id cannot be matched: {sc}"
+    );
+    let warning = sc["warning"].as_str().must();
+    assert!(warning.contains("inserts a second copy"), "{sc}");
+    let fresh = sc["id"].as_str().must().to_string();
+    assert_ne!(fresh, "keepcell", "nbformat 4.5 mints a fresh id: {sc}");
+    let first_revision = sc["revision"].as_str().must().to_string();
+    let raw: Value = serde_json::from_slice(&std::fs::read(&path).must()).must();
+    let cell = &raw["cells"][0];
+    assert_eq!(cell["id"], fresh, "{raw}");
+    assert_eq!(cell["source"], json!(["print(1)"]), "{raw}");
+    assert_eq!(cell["outputs"], json!([]), "{raw}");
+    assert_eq!(cell["metadata"], json!({}), "{raw}");
+    assert_eq!(cell["execution_count"], Value::Null, "{raw}");
+
+    // The warning is the contract: the same payload again is a second copy,
+    // because the payload carries no id a repeat could match.
+    let (err, text, sc) = server.call(
+        "cell_restore",
+        json!({"path": path, "cell": partial, "revision": first_revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["already_present"], false, "{sc}");
+    assert_eq!(sc["idempotent"], false, "{sc}");
+    let raw: Value = serde_json::from_slice(&std::fs::read(&path).must()).must();
+    assert_eq!(
+        raw["cells"].as_array().must().len(),
+        4,
+        "the documented duplicate, not a silent surprise: {raw}"
+    );
+}
+
+/// nbformat 4.4 has no cell ids at all, so a retried restore has nothing to
+/// match: the answer says so in JSON and in the markdown line, and the second
+/// call is the duplicate the warning promised.
+#[test]
+fn an_id_less_nbformat_44_restore_warns_instead_of_claiming_idempotency() {
+    let dir = temp_dir("restore-no-ids");
+    let path = dir.join("nb.ipynb");
+    std::fs::write(
+        &path,
+        serde_json::to_string(&json!({
+            "cells": [{
+                "cell_type": "code", "execution_count": null, "metadata": {},
+                "outputs": [], "source": ["x = 1\n"]
+            }],
+            "metadata": {}, "nbformat": 4, "nbformat_minor": 4
+        }))
+        .must(),
+    )
+    .must();
+    let mut server = Server::start(BIN, &[]);
+    let (_, _, sc) = server.call("notebook_read", json!({"path": path, "format": "json"}));
+    let revision = sc["revision"].as_str().must().to_string();
+    let (err, text, sc) = server.call(
+        "cell_delete",
+        json!({"path": path, "cells": [0], "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    let payload = sc["deleted"][0].clone();
+    assert!(
+        payload["extra"].get("id").is_none(),
+        "a 4.4 payload carries no id: {payload}"
+    );
+    let revision = sc["revision"].as_str().must().to_string();
+
+    let (err, text, sc) = server.call(
+        "cell_restore",
+        json!({"path": path, "cell": payload, "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["id"], Value::Null, "4.4 stores no ids: {sc}");
+    assert_eq!(sc["idempotent"], false, "{sc}");
+    assert!(
+        sc["warning"]
+            .as_str()
+            .must()
+            .contains("inserts a second copy"),
+        "{sc}"
+    );
+    let first_revision = sc["revision"].as_str().must().to_string();
+
+    // The markdown answer carries the same caveat as a line.
+    let (err, text, _) = server.call(
+        "cell_restore",
+        json!({"path": path, "cell": payload, "revision": first_revision}),
+    );
+    assert!(!err, "{text}");
+    assert!(
+        text.contains("warning: a repeat of this restore inserts a second copy"),
+        "{text}"
+    );
+    let raw: Value = serde_json::from_slice(&std::fs::read(&path).must()).must();
+    assert_eq!(
+        raw["cells"].as_array().must().len(),
+        2,
+        "the retry is the documented duplicate: {raw}"
+    );
+}
+
+/// A marimo anonymous cell has no name and therefore no identity a repeat can
+/// match: the restore succeeds with the caveat, and a retry adds a copy.
+#[test]
+fn an_anonymous_marimo_restore_warns_about_a_repeat() {
+    let dir = temp_dir("restore-anonymous-marimo");
+    let path = dir.join("anon.py");
+    std::fs::write(
+        &path,
+        "import marimo\n\n__generated_with = \"0.25.2\"\napp = marimo.App()\n\n\n\
+         @app.cell\ndef _():\n    print(1)\n    return\n\n\n\
+         if __name__ == \"__main__\":\n    app.run()\n",
+    )
+    .must();
+    let mut server = Server::start(BIN, &[]);
+    let (_, _, sc) = server.call("notebook_read", json!({"path": path, "format": "json"}));
+    let revision = sc["revision"].as_str().must().to_string();
+    let (err, text, sc) = server.call(
+        "cell_delete",
+        json!({"path": path, "cells": [0], "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    let payload = sc["deleted"][0].clone();
+    assert!(
+        payload["extra"]["marimo"].get("name").is_none(),
+        "an anonymous cell carries no name: {payload}"
+    );
+    let revision = sc["revision"].as_str().must().to_string();
+
+    let (err, text, sc) = server.call(
+        "cell_restore",
+        json!({"path": path, "cell": payload, "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["idempotent"], false, "{sc}");
+    assert!(
+        sc["warning"]
+            .as_str()
+            .must()
+            .contains("inserts a second copy"),
+        "{sc}"
+    );
+    let first_revision = sc["revision"].as_str().must().to_string();
+    let (err, text, sc) = server.call(
+        "cell_restore",
+        json!({"path": path, "cell": payload, "revision": first_revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["already_present"], false, "{sc}");
+    let (_, _, sc) = server.call("notebook_read", json!({"path": path, "format": "json"}));
+    assert_eq!(
+        sc["cells"].as_array().must().len(),
+        2,
+        "the retry is the documented duplicate: {sc}"
     );
 }

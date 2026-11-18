@@ -73,6 +73,22 @@ changes" below, so a client or a crate consumer can find them in one place.
   `tools::check_edit_request`, `tools::classify_anchor`,
   `tools::replace_anchor`, `Tpmcp::with_on_stale`, `fs::StampedRead`,
   `fs::read_stamped` and `fs::record_stamp`.
+- `cell_restore` payloads are strict. `notebook::DeletedCell` refuses an
+  unknown top-level field, and the `tools/list` schema for the `cell`
+  argument advertises `additionalProperties: false` to match. A payload copied
+  from `notebook_read` (whose `id`, `execution_count`, `outputs`, `line_count`
+  and `name` sit at the top level) is refused with `invalid_input` naming
+  every offending field, instead of silently restoring a cell with empty
+  outputs and metadata.
+- The public `notebook::RestoreOutcome` gains `already_present`,
+  `existing_index`, `taken_id` and `idempotent`, so an external struct
+  literal must add them. `cell_restore`'s JSON answer gains `idempotent` and,
+  when a repeat cannot be recognized, a `warning` string.
+- `tools::CellRestoreArgs` gains a private `payload_error` field, so an
+  external struct literal no longer compiles; construct it through
+  `Deserialize` (as the tool does). The field records a refused `cell` object
+  so the tool can answer `invalid_input` with the offending field names before
+  opening the file.
 
 ### Added
 
@@ -138,14 +154,27 @@ changes" below, so a client or a crate consumer can find them in one place.
   because its body-only source cannot be rebuilt as the same kind.
 - `cell_restore` keeps a named marimo app cell's name and `def name()`
   wrapper instead of silently renaming it to `def _():`; a name already used
-  by another cell is refused, because a second `def name()` is a marimo
+  by a different cell is refused, because a second `def name()` is a marimo
   multiple-definitions error. A raw Jupyter cell's attachments are kept on
-  restore, like markdown's.
+  restore, like markdown's; a repeat restore of the same marimo payload is now
+  the no-op below instead of a refusal.
 - `notebook_create` with `source_revision` creates a missing target directory
   before the byte-exact copy, matching the create/convert path instead of
   failing with ENOENT.
 - The benchmark driver accepts a revision token at end-of-string, so a
   response without a trailing newline still chains.
+- `cell_restore` is idempotent wherever the payload carries an identity a
+  repeat can match. A second restore of a cell already present is a no-op that
+  reports `already_present` and the existing index without inserting or
+  writing, including when the payload's id was taken by a different cell: the
+  copy the first restore inserted under a fresh id is matched by its stored
+  form, so no second copy appears. A marimo cell whose name is already in use
+  answers that same no-op when its body matches the payload, instead of
+  refusing its own earlier copy.
+- `cell_restore` warns when a repeat has no identity to match (nbformat <
+  4.5, a payload without a usable id, an anonymous marimo cell): a retried
+  restore inserts a second copy, so the answer carries `idempotent: false` and
+  a `warning` line saying so.
 
 ### Changed
 
@@ -167,6 +196,11 @@ changes" below, so a client or a crate consumer can find them in one place.
 - rmcp is 3.9.0. The zip 9 upgrade is blocked by the pinned ruff/ty train
   (`zip ^8.0`); `RUSTSEC-2026-0367`/`0368`/`0369`/`0429` are allowlisted with
   the evidence that no zip extraction runs on user input.
+- The `cell_restore` description states the machine contract the runtime now
+  enforces: exactly one `cell_delete` entry, the already-present no-op, a
+  `taken_id` and the fresh-id copy when no identical cell exists, the empty
+  outputs/metadata a payload without `extra` restores, and the
+  duplicate-on-retry scope for a target without cell ids.
 
 ## [0.3.2] - 2026-10-31
 

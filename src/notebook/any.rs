@@ -198,13 +198,15 @@ impl AnyNotebook {
 
     /// Restore a cell deleted by `cell_delete` from its full payload: the
     /// source plus the format extras (id, metadata, outputs, execution_count,
-    /// attachments). Jupyter keeps every field the cell type allows, reuses
-    /// the deleted id when it is still free, and treats a payload whose cell
-    /// is already present under that id as a no-op (no insert, no write);
-    /// marimo rebuilds an app code or markdown cell from the source and
-    /// refuses a block kind whose full text the payload does not carry. The
-    /// returned outcome names what the target could not keep and whether the
-    /// restore was already applied. Deliberately inherent on the enum for the
+    /// attachments). Jupyter keeps every field the cell type allows and reuses
+    /// the deleted id when it is still free; a payload already present (under
+    /// that id, or, when the id is taken, as an identical cell) is a no-op: no
+    /// insert, no write. marimo rebuilds an app code or markdown cell from the
+    /// source, keeps the cell name, treats an identical cell under that name
+    /// as the same no-op, and refuses a block kind whose full text the payload
+    /// does not carry. The outcome names what the target could not keep,
+    /// whether the restore was already applied, and whether a repeat could be
+    /// matched at all (`idempotent`). Deliberately inherent on the enum for the
     /// same reasons as [`Self::set_metadata`].
     pub fn restore_cell(
         &mut self,
