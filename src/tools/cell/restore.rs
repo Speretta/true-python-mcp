@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::error::Error;
 use crate::notebook::Notebook;
 use crate::server::Tpmcp;
-use crate::tools::{blocking, mutation_result, with_notebook, with_notebook_if_changed};
+use crate::tools::{blocking, mutation_result, with_notebook_if_changed};
 
 use super::request::{CellRestoreArgs, CellUpdateArgs, resolve_indices};
 
@@ -174,16 +174,18 @@ impl Tpmcp {
     #[tool(
         title = "Update Cell Properties",
         description = "Change cell properties: type (code, markdown, raw), metadata (Jupyter \
-                       only; full replace, the previous value comes back in the answer), and/or \
-                       clear outputs (Jupyter only). Give cells (index, Jupyter id or marimo \
-                       name) or omit it to target every code cell, what clearing all outputs \
-                       usually wants. At least one property is required. Jupyter conversions \
-                       disclose dropped outputs and the execution count; a markdown/raw to code \
-                       conversion that would drop attachments is refused unless \
-                       drop_attachments=true. marimo converts code to markdown (wrapping the \
-                       source in mo.md(...)) and back. Returns the new revision. Address by \
-                       0-based index, Jupyter id or marimo name; \"2\" falls back to an index. Example: \
-                       {\"cells\": [2], \"clear_outputs\": true}.",
+                       only; full replace, previous value returned), clear outputs (Jupyter \
+                       only), and/or a marimo name (\"\" clears it to def _()). Give cells \
+                       (index, Jupyter id or marimo name); omit cells only to clear outputs \
+                       everywhere, since name needs one target. At least one property. A rename \
+                       changes only the def name (decorators, async and annotations stay). \
+                       Jupyter has ids, not names. Jupyter conversions disclose dropped outputs \
+                       and the execution count; a markdown/raw to code conversion that would \
+                       drop attachments is refused unless drop_attachments=true. marimo converts \
+                       code to markdown (wrapping the source in mo.md(...)) and back. Returns the \
+                       new revision. Address by 0-based index, Jupyter id or marimo name; \"2\" \
+                       falls back to an index. Example: {\"cells\": [2], \"clear_outputs\": \
+                       true}.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -196,9 +198,13 @@ impl Tpmcp {
         Parameters(args): Parameters<CellUpdateArgs>,
     ) -> Result<CallToolResult, Error> {
         blocking(move || {
-            if args.cell_type.is_none() && args.metadata.is_none() && !args.clear_outputs {
+            if args.cell_type.is_none()
+                && args.metadata.is_none()
+                && !args.clear_outputs
+                && args.name.is_none()
+            {
                 return Err(Error::invalid_input(
-                    "provide at least one of cell_type, metadata, clear_outputs",
+                    "provide at least one of cell_type, metadata, clear_outputs, name",
                 ));
             }
             // Only clearing outputs may target "every code cell" implicitly;
@@ -209,18 +215,44 @@ impl Tpmcp {
                      outputs everywhere)",
                 ));
             }
+            // A name belongs to one cell: `cells` omitted means "every code
+            // cell", and a batch cannot carry one name.
+            if args.name.is_some() {
+                match args.cells.as_deref() {
+                    Some([_]) => {}
+                    Some(_) => {
+                        return Err(Error::invalid_input(
+                            "name changes one cell: cells must hold exactly one reference. \
+                             Rename the cells one call at a time, or drop name",
+                        ));
+                    }
+                    None => {
+                        return Err(Error::invalid_input(
+                            "name changes one cell and requires cells with exactly one \
+                             reference; omitting cells targets every code cell",
+                        ));
+                    }
+                }
+            }
+            let requested_name = args.name.clone();
+            let has_other_property =
+                args.cell_type.is_some() || args.metadata.is_some() || args.clear_outputs;
             let new_type = args
                 .cell_type
                 .as_ref()
                 .map(|kind| kind.as_str().to_string());
-            let ((updated, warning), new_revision) =
-                with_notebook(&args.path, &args.revision, |notebook| {
+            let ((updated, renamed, warning), new_revision) =
+                with_notebook_if_changed(&args.path, &args.revision, |notebook| {
                     let targets: Vec<usize> = match &args.cells {
                         Some(refs) => resolve_indices(notebook.cells(), refs)?,
                         None => (0..notebook.cells().len())
                             .filter(|index| notebook.cells()[*index].cell_type == "code")
                             .collect(),
                     };
+                    // A name has exactly one target (checked above); remember
+                    // it before the loop consumes the list. The rename runs
+                    // after the fixup, so it adds the scaffold shift.
+                    let name_target = requested_name.as_ref().map(|_| targets[0]);
                     let mut updated = Vec::new();
                     // Disclosures are recorded with the pre-scaffold index:
                     // the fixup may insert the marimo `mo` cell at index 0,
@@ -325,7 +357,18 @@ impl Tpmcp {
                             }
                         }
                     }
-                    Ok((updated, warnings))
+                    // The rename is last: a conversion may have rebuilt the
+                    // header (and, on a marimo markdown conversion, inserted
+                    // the `mo` scaffold in front of the cell).
+                    let renamed = match (&requested_name, name_target) {
+                        (Some(requested), Some(target)) => {
+                            Some(notebook.rename_cell(target + shift, requested)?)
+                        }
+                        _ => None,
+                    };
+                    let changed = has_other_property
+                        || renamed.as_ref().is_some_and(|outcome| outcome.renamed);
+                    Ok(((updated, renamed, warnings), changed))
                 })?;
             // The previous metadata is echoed so it can be restored from
             // the answer alone (the disclosure cell_set_metadata made).
@@ -342,13 +385,39 @@ impl Tpmcp {
                 })
                 .collect();
             let warning_text = (!warning.is_empty()).then(|| warning.join("\n\n"));
+            let summary = match &renamed {
+                Some(outcome) if outcome.renamed => format!(
+                    "renamed cell {} (0-based): {} -> {}",
+                    outcome.index,
+                    name_display(outcome.previous_name.as_deref()),
+                    name_display(outcome.name.as_deref()),
+                ),
+                Some(outcome) => match &outcome.name {
+                    Some(name) => format!(
+                        "cell {} (0-based) is already named {name}; nothing was written",
+                        outcome.index
+                    ),
+                    None => format!(
+                        "cell {} (0-based) is already anonymous; nothing was written",
+                        outcome.index
+                    ),
+                },
+                None => format!("updated {} cell(s)", updated.len()),
+            };
             Ok(mutation_result(
                 args.format,
-                format!("updated {} cell(s)", updated.len()),
+                summary,
                 &args.path,
                 &new_revision,
                 || {
                     let mut parts = echoes;
+                    if let Some(outcome) = &renamed
+                        && outcome.renamed
+                    {
+                        // The new header is the evidence: a caller verifies
+                        // the rename without paying for a second read.
+                        parts.push(format!("new header:\n```python\n{}```", outcome.header));
+                    }
                     if let Some(warning) = &warning_text {
                         parts.push(warning.clone());
                     }
@@ -356,6 +425,13 @@ impl Tpmcp {
                 },
                 || {
                     let mut value = json!({"updated": updated});
+                    if let Some(outcome) = &renamed {
+                        value["cell"] = json!(outcome.index);
+                        value["previous_name"] = json!(outcome.previous_name);
+                        value["name"] = json!(outcome.name);
+                        value["renamed"] = json!(outcome.renamed);
+                        value["header"] = json!(outcome.header.trim_end());
+                    }
                     if let Some(warning) = &warning_text {
                         value["warning"] = json!(warning);
                     }
@@ -365,4 +441,10 @@ impl Tpmcp {
         })
         .await
     }
+}
+
+/// How a name appears in a one-line answer: the cell's `def` name, or `_` for
+/// marimo's anonymous slot.
+fn name_display(name: Option<&str>) -> &str {
+    name.unwrap_or("_")
 }

@@ -226,7 +226,10 @@ fn marimo_restore_treats_its_own_copy_as_already_present() {
     assert!(err, "a taken marimo cell name must refuse: {text}");
     assert_eq!(sc["error"], "invalid_input", "{sc}");
     assert!(text.contains("already exists"), "{text}");
-    assert!(text.contains("multiple-definitions"), "{text}");
+    assert!(
+        text.contains("ambiguous"),
+        "the refusal names the real consequence, ambiguous addressing: {text}"
+    );
     assert_eq!(
         std::fs::read(&path).must(),
         after_first,

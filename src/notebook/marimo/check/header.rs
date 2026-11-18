@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use ruff_python_ast::{Parameter, ParameterWithDefault, Stmt};
 use ruff_python_parser::parse_module;
-use ruff_text_size::TextRange;
+use ruff_text_size::{Ranged, TextRange};
 
 use super::super::parse::guarded_drop;
 use super::super::scope::CellInfo;
@@ -70,6 +70,8 @@ pub(crate) enum ParamKind {
 /// `header.len()` bytes are the header itself.
 pub(crate) struct HeaderSignature {
     probe: String,
+    /// The `def` name token, positioned in the header bytes.
+    pub(crate) name: Range<usize>,
     /// The `Parameters` node: from the opening `(` through the closing `)`.
     pub(crate) range: Range<usize>,
     /// Parameters in source order. For valid Python, the AST's kind-grouped
@@ -124,6 +126,7 @@ impl HeaderSignature {
         }
         let signature = Self {
             range: to_range(parameters.range),
+            name: to_range(function.name.range()),
             params,
             probe,
         };
@@ -135,6 +138,25 @@ impl HeaderSignature {
     /// Every range in [`HeaderParam`] comes from the parser over this probe.
     pub(crate) fn text(&self, range: &Range<usize>) -> Option<&str> {
         self.probe.get(range.clone())
+    }
+
+    /// Replace only the `def` name of `header`, so the decorator lines (with
+    /// their arguments), `async`, the parameter list text and the return
+    /// annotation stay byte-identical. `None` when the header does not parse
+    /// as a function definition or its name range does not sit in the header
+    /// bytes: rewriting such a header would lose text the caller never asked
+    /// to change.
+    pub(crate) fn rename_def(header: &str, name: &str) -> Option<String> {
+        let signature = Self::parse(header)?;
+        let range = signature.name;
+        if range.start > range.end || range.end > header.len() {
+            return None;
+        }
+        let mut renamed = String::with_capacity(header.len() + name.len());
+        renamed.push_str(&header[..range.start]);
+        renamed.push_str(name);
+        renamed.push_str(&header[range.end..]);
+        Some(renamed)
     }
 }
 

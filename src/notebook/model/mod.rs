@@ -22,6 +22,24 @@ pub struct DuplicateOutcome {
     pub id: Option<String>,
 }
 
+/// The result of renaming a cell: what the name was, what it is, and the
+/// header the file now carries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RenameOutcome {
+    /// 0-based index of the renamed cell.
+    pub index: usize,
+    /// The name before the call; `None` when the cell was anonymous.
+    pub previous_name: Option<String>,
+    /// The name after the call; `None` when the name was cleared.
+    pub name: Option<String>,
+    /// Whether the file changed. False when the cell already had the
+    /// requested name: nothing was written and the revision did not change.
+    pub renamed: bool,
+    /// The cell's header after the call: the decorator lines (arguments
+    /// included) and the `def` line, with its trailing newline.
+    pub header: String,
+}
+
 /// The result of restoring a deleted cell: the identity the inserted cell
 /// ended up with and every payload field the target could not keep.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

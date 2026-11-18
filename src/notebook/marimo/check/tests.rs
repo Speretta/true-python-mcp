@@ -1,6 +1,6 @@
 //! Unit tests for validation helpers (builtin set, return/signature parsing).
 
-use super::header::{parse_params, parse_return, split_top_level};
+use super::header::{HeaderSignature, parse_params, parse_return, split_top_level};
 use super::is_marimo_builtin;
 use tpmcp_test_support::Must;
 
@@ -98,4 +98,28 @@ fn splitting_respects_brackets() {
         split_top_level("a, f(b, c), [d, e]"),
         vec!["a", " f(b, c)", " [d, e]"]
     );
+}
+
+/// A rename splices the `def` name only: the decorator lines (arguments
+/// included), `async`, every parameter's text and the return annotation are
+/// byte-identical, and a header that is not a function definition is left
+/// alone (`None`) instead of being regenerated.
+#[test]
+fn renaming_a_def_keeps_the_rest_of_the_header() {
+    let header = concat!(
+        "@app.cell(hide_code=False, column=1)\n",
+        "async def sales_table(a: int, /, *, b: str = \"x,y\", **kw) -> tuple[int, str]:\n",
+    );
+    let renamed = HeaderSignature::rename_def(header, "sales_table_2025").must();
+    assert_eq!(renamed, header.replace("sales_table(", "sales_table_2025("));
+
+    let markdown = "@app.cell(hide_code=True)\ndef _(mo):\n";
+    assert_eq!(
+        HeaderSignature::rename_def(markdown, "intro").must(),
+        "@app.cell(hide_code=True)\ndef intro(mo):\n"
+    );
+    assert_eq!(HeaderSignature::rename_def(markdown, "_").must(), markdown);
+
+    assert!(HeaderSignature::rename_def("@trace\ndef _(*):\n", "x").is_none());
+    assert!(HeaderSignature::rename_def("@app.cell\n", "x").is_none());
 }

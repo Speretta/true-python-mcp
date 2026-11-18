@@ -121,8 +121,9 @@ fn write_cell_markdown(
     write_outputs(out, cell, detail, with_outputs, output_limit);
 }
 
-/// One outline row: index, type, line count, first source line (truncated to
-/// [`OUTLINE_FIRST_LINE_BYTES`]). The navigational view of a notebook.
+/// One outline row: index, type, name, line count, first source line
+/// (truncated to [`OUTLINE_FIRST_LINE_BYTES`]). The navigational view of a
+/// notebook, and the cheap way to verify a rename.
 fn write_cell_outline(out: &mut String, index: usize, cell: &Cell) {
     let source = cell.source_text();
     let line_count = logical_line_count(&source);
@@ -130,6 +131,9 @@ fn write_cell_outline(out: &mut String, index: usize, cell: &Cell) {
     let _ = write!(out, "### [{index}] {}", cell.cell_type);
     if let Some(kind) = cell.block_label() {
         let _ = write!(out, " ({kind})");
+    }
+    if let Some(name) = cell.marimo_name() {
+        let _ = write!(out, " · name {name}");
     }
     let _ = writeln!(out, " · {line_count} lines · {first}");
 }
@@ -234,6 +238,7 @@ fn outline_cell_json(index: usize, cell: &Cell) -> Value {
         "index": index,
         "cell_type": cell.cell_type,
         "kind": cell.block_label(),
+        "name": cell.marimo_name(),
         "line_count": logical_line_count(&source),
         "first_line": outline_first_line(&source),
     })

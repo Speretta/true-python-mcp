@@ -13,8 +13,8 @@
 use serde_json::{Map, Value};
 
 use super::{
-    Cell, DuplicateOutcome, Finding, JupyterNotebook, MarimoNotebook, Notebook, RestoreOutcome,
-    TypeDrop,
+    Cell, DuplicateOutcome, Finding, JupyterNotebook, MarimoNotebook, Notebook, RenameOutcome,
+    RestoreOutcome, TypeDrop,
 };
 use crate::error::Error;
 
@@ -193,6 +193,23 @@ impl AnyNotebook {
         match self {
             Self::Jupyter(notebook) => notebook.duplicate_cell(index, with_outputs),
             Self::Marimo(notebook) => notebook.duplicate_cell(index, with_outputs),
+        }
+    }
+
+    /// Rename one cell. A marimo app cell carries its name in the `def` line
+    /// and in its `marimo.name` extra; an empty `name` clears it back to
+    /// `def _()`. Jupyter has ids and no names: its cells are not wrapped in a
+    /// definition, so the Jupyter arm refuses with an explanation. Deliberately
+    /// inherent on the enum for the same reasons as [`Self::set_metadata`]:
+    /// only one format can carry a name, and the refusal wording belongs to
+    /// that format.
+    pub fn rename_cell(&mut self, index: usize, name: &str) -> Result<RenameOutcome, Error> {
+        match self {
+            Self::Jupyter(_) => Err(Error::invalid_input(
+                "Jupyter cells have ids, not names: no `def` wrapper exists to rename. Address \
+                 the cell by its id (or index); names apply to marimo notebooks only",
+            )),
+            Self::Marimo(notebook) => notebook.rename_cell(index, name),
         }
     }
 

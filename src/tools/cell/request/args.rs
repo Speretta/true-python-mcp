@@ -315,6 +315,10 @@ pub struct CellUpdateArgs {
     /// Clear the outputs of the targeted cells. Jupyter only.
     #[serde(default)]
     pub clear_outputs: bool,
+    /// New marimo cell name (`def name(...)`); "" clears it to `def _()`.
+    /// Needs exactly one cell in `cells`. Jupyter has ids, not names.
+    #[serde(default)]
+    pub name: Option<String>,
     /// Allow a markdown/raw to code conversion that drops attachments.
     #[serde(default)]
     pub drop_attachments: bool,

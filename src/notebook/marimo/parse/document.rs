@@ -330,11 +330,19 @@ pub(crate) fn app_cell(
 }
 
 /// A cell's name for addressing: the `def` name of a named cell, `None` for
-/// marimo's unnamed placeholder (`def _():`). marimo requires named cells to
-/// be unique, so a name is a stable reference that survives reordering —
-/// exactly the role `id` plays in Jupyter 4.5 files.
+/// marimo's anonymous placeholders (`def _():` today, `def __():` in files
+/// written by older marimo versions). A name is a stable reference that
+/// survives reordering, exactly the role `id` plays in Jupyter 4.5 files; the
+/// anonymous slots carry no reference, and scope analysis treats `_`-prefixed
+/// names as cell-local.
 pub(crate) fn cell_name(func: &StmtFunctionDef) -> Option<&str> {
-    (func.name.as_str() != "_").then(|| func.name.as_str())
+    addressable_name(func.name.as_str())
+}
+
+/// The name a cell can be addressed by: everything except marimo's anonymous
+/// `_` and `__` placeholders, which carry no reference in any block kind.
+fn addressable_name(name: &str) -> Option<&str> {
+    (name != "_" && name != "__").then_some(name)
 }
 
 /// Walk backwards from `line_start` over contiguous comment lines, returning
@@ -396,8 +404,8 @@ pub(crate) fn setup_cell(src: &str, stmt: &Stmt, start: usize, end: usize) -> (C
 /// shown verbatim, editing not supported (the whole block is the source).
 pub(crate) fn read_only_cell(src: &str, stmt: &Stmt, start: usize, end: usize) -> (Cell, CellMeta) {
     let (kind, name) = match stmt {
-        Stmt::FunctionDef(func) => (Kind::Function, Some(func.name.as_str())),
-        Stmt::ClassDef(class) => (Kind::Class, Some(class.name.as_str())),
+        Stmt::FunctionDef(func) => (Kind::Function, cell_name(func)),
+        Stmt::ClassDef(class) => (Kind::Class, addressable_name(class.name.as_str())),
         _ => (Kind::Unparsable, None),
     };
     let block = src[start..end].to_string();

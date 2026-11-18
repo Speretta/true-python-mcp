@@ -102,9 +102,10 @@ impl ServerHandler for Tpmcp {
                  removed, so it refuses a larger or unreadable file instead of unlinking it. \
                  Canonical Jupyter layouts round-trip byte-for-byte; other layouts normalize \
                  once on the first write and stay byte-stable after, so git diffs show only \
-                 the lines you changed. marimo cells render body-only (the trailing return is \
-                 regenerated); setup/function/class blocks are read-only; cells in a \
-                 syntax-error file are marked broken. Markdown cells take raw Markdown text: \
+                 the lines you changed. marimo cells render body-only (a parseable trailing \
+                 return is regenerated; a return-only cell shows its return); \
+                 setup/function/class blocks are read-only; cells in a syntax-error file are \
+                 marked broken. Markdown cells take raw Markdown text: \
                  choose the markdown cell type and pass the text. Do not write `mo.md(...)`; \
                  tpmcp adds the wrapper. For a computed value, use a code cell whose source is \
                  `mo.md(f\"...\")`. In tpmcp + shell, shell `mv` is allowed; structured \

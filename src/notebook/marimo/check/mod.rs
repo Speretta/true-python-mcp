@@ -13,6 +13,8 @@
 
 pub(super) mod header;
 
+use std::collections::BTreeMap;
+
 use super::graph::Graph;
 use super::{Kind, MarimoNotebook};
 use crate::notebook::{Finding, Severity};
@@ -51,12 +53,13 @@ pub(super) fn is_marimo_builtin(name: &str) -> bool {
 const MARIMO_BUILTIN_MINOR_VERSION: u8 = 13;
 
 /// Validate the notebook. Deterministic order: syntax, multiple definitions,
-/// cycles, setup root, a missing `mo` definition, then informational drift by
-/// cell.
+/// duplicate cell names, cycles, setup root, a missing `mo` definition, then
+/// informational drift by cell.
 pub(super) fn check(notebook: &MarimoNotebook) -> Vec<Finding> {
     let mut graph = Graph::build(notebook, notebook.graph_summary());
     let mut findings = std::mem::take(&mut graph.syntax_findings);
     findings.extend(graph.multiple_definition_findings());
+    findings.extend(duplicate_name_findings(notebook));
     findings.extend(graph.cycle_findings());
     findings.extend(graph.setup_root_findings());
     findings.extend(missing_mo_findings(notebook));
@@ -64,6 +67,37 @@ pub(super) fn check(notebook: &MarimoNotebook) -> Vec<Finding> {
     findings.extend(markdown_findings(notebook));
     findings.extend(graph.drift_findings(notebook));
     findings
+}
+
+/// Two cells carrying one name. marimo itself accepts the file (the names
+/// only label per-cell functions), but a name is a cell's stable reference:
+/// with two cells under it, every tool that addresses the cell by name
+/// answers "ambiguous", so the duplicate is reported as a warning, not an
+/// error. `_` and `__` are marimo's anonymous slots (parse stores neither as
+/// a name), so they can never collide here.
+fn duplicate_name_findings(notebook: &MarimoNotebook) -> Vec<Finding> {
+    let mut holders: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (index, cell) in notebook.cells.iter().enumerate() {
+        if let Some(name) = cell.marimo_name() {
+            holders.entry(name).or_default().push(index);
+        }
+    }
+    holders
+        .into_iter()
+        .filter(|(_, cells)| cells.len() > 1)
+        .map(|(name, cells)| {
+            Finding::new(
+                Severity::Warning,
+                Some(cells[0]),
+                "duplicate-cell-name",
+                format!(
+                    "cells {} share the name `{name}`: addressing by that name is ambiguous, so \
+                     every call that names it fails. Rename one cell with cell_update.name",
+                    header::cells_list(&cells)
+                ),
+            )
+        })
+        .collect()
 }
 
 /// Flag a cell body that still carries a marimo block wrapper. The insert

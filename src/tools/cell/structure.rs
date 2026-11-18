@@ -360,11 +360,12 @@ impl Tpmcp {
                        fresh Jupyter id or a new marimo graph cell (never the original). Source, \
                        metadata and attachments are copied; stored outputs and the execution \
                        count are NOT copied by default (with_outputs=true copies them), so a \
-                       Jupyter duplicate starts unexecuted. A marimo copy whose source defines \
-                       names reports multiple-definitions until one copy is renamed or removed. \
-                       Returns the new cell's 0-based index and id plus the new revision. \
-                       Address by 0-based index, Jupyter id or marimo name; \"2\" falls back to an \
-                       index. Example: {\"cell\": 2}.",
+                       Jupyter duplicate starts unexecuted. A marimo copy keeps the cell's name, \
+                       so two cells share it and addressing by that name is ambiguous until \
+                       cell_update renames one; a copy whose source redefines a variable reports \
+                       multiple-definitions. Returns the new cell's 0-based index and id plus the \
+                       new revision. Address by 0-based index, Jupyter id or marimo name; \"2\" \
+                       falls back to an index. Example: {\"cell\": 2}.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -377,13 +378,28 @@ impl Tpmcp {
         Parameters(args): Parameters<CellDuplicateArgs>,
     ) -> Result<CallToolResult, Error> {
         blocking(move || {
-            let ((source, cell_type, outcome), new_revision) =
+            let ((source, cell_type, name, outcome), new_revision) =
                 with_notebook(&args.path, &args.revision, |notebook| {
                     let source = resolve_index(notebook.cells(), &args.cell)?;
                     let cell_type = notebook.cells()[source].cell_type.clone();
                     let outcome = notebook.duplicate_cell(source, args.with_outputs)?;
-                    Ok((source, cell_type, outcome))
+                    // The copy keeps the cell's name. Two cells under one
+                    // name make a valid file with an ambiguous reference, so
+                    // the answer says so instead of leaving the caller to
+                    // discover it on the next address-by-name call.
+                    let name = notebook.cells()[outcome.index]
+                        .marimo_name()
+                        .map(str::to_string);
+                    Ok((source, cell_type, name, outcome))
                 })?;
+            let name_warning = name.as_deref().map(|name| {
+                format!(
+                    "the copy kept the name `{name}`: cells {source} and {} share the name \
+                     `{name}`, so addressing by that name is ambiguous (cell_edit by name fails) \
+                     until you rename one with cell_update.name",
+                    outcome.index
+                )
+            });
             Ok(mutation_result(
                 args.format,
                 format!(
@@ -392,15 +408,29 @@ impl Tpmcp {
                 ),
                 &args.path,
                 &new_revision,
-                || outcome.id.as_ref().map(|id| format!("new id: {id}")),
                 || {
-                    json!({
+                    let mut notes = Vec::new();
+                    if let Some(id) = &outcome.id {
+                        notes.push(format!("new id: {id}"));
+                    }
+                    if let Some(warning) = &name_warning {
+                        notes.push(warning.clone());
+                    }
+                    (!notes.is_empty()).then(|| notes.join("\n\n"))
+                },
+                || {
+                    let mut value = json!({
                         "source_cell": source,
                         "cell": outcome.index,
                         "cell_type": cell_type,
                         "id": outcome.id,
                         "outputs_copied": args.with_outputs,
-                    })
+                        "name": name,
+                    });
+                    if let Some(warning) = &name_warning {
+                        value["warning"] = json!(warning);
+                    }
+                    value
                 },
             ))
         })

@@ -2,10 +2,54 @@
 
 use serde_json::{Map, Value};
 
+use super::super::check::header::HeaderSignature;
 use super::super::create::{new_app_cell, reject_block_wrapper};
 use super::{Kind, MarimoNotebook};
 use crate::error::Error;
-use crate::notebook::{DuplicateOutcome, RestoreOutcome, check_index, check_insert_index};
+use crate::notebook::{
+    Cell, DuplicateOutcome, RenameOutcome, RestoreOutcome, check_index, check_insert_index,
+};
+
+/// Module-level names a marimo cell may not take: `app` is the `marimo.App`
+/// binding, `marimo` the import, and `setup` the label the setup cell has in
+/// function definitions. A `def` under any of them shadows a name the file
+/// itself relies on.
+const RESERVED_CELL_NAMES: [&str; 3] = ["app", "marimo", "setup"];
+
+/// Why `name` cannot name a marimo cell, independent of the notebook: it must
+/// form a Python function definition (an identifier and not a keyword), must
+/// not be marimo's anonymous `_` / `__` placeholder or a dunder, and must not
+/// be one of the module's own bindings. Shared by `cell_update`, which names a
+/// cell, and `cell_restore`, which rebuilds one under its payload's name.
+pub(super) fn validate_cell_name(name: &str) -> Result<(), Error> {
+    // `is_identifier` rejects Python's keywords too, which covers `None`,
+    // `True` and `False`: `def None():` is a syntax error.
+    if !ruff_python_stdlib::identifiers::is_identifier(name) {
+        return Err(Error::invalid_input(format!(
+            "cell name {name:?} cannot form a Python function definition: it must be an \
+             identifier and not a keyword (None, True and False included). Pick a name"
+        )));
+    }
+    if name == "_" || name == "__" {
+        return Err(Error::invalid_input(format!(
+            "cell name {name:?} is marimo's anonymous placeholder; pass an empty name to clear \
+             a cell's name or pick a real name"
+        )));
+    }
+    if name.starts_with("__") {
+        return Err(Error::invalid_input(format!(
+            "cell name {name:?} starts with `__`: marimo treats dunder names as internal, so a \
+             cell carrying one cannot be addressed by name"
+        )));
+    }
+    if RESERVED_CELL_NAMES.contains(&name) {
+        return Err(Error::invalid_input(format!(
+            "cell name {name:?} is reserved in a marimo module (app, marimo and setup are the \
+             module's own bindings); pick another name"
+        )));
+    }
+    Ok(())
+}
 
 impl MarimoNotebook {
     pub fn set_metadata(
@@ -59,13 +103,89 @@ impl MarimoNotebook {
         })
     }
 
+    /// Name or rename one app cell: `name` is the new name, and an empty
+    /// string clears it back to marimo's anonymous `def _()`. Only the `def`
+    /// name changes: the decorator lines and their arguments, `async`, the
+    /// parameter list text and the return annotation stay byte-identical,
+    /// and the captured block is spliced so an unedited cell keeps its body
+    /// bytes too. Both name carriers move together: `Cell.extra["marimo"]
+    /// ["name"]` (addressing and reads) and `CellMeta::header` (the file). A
+    /// cell that already has the requested name is a no-op the tool reports
+    /// without a write.
+    pub(crate) fn rename_cell(&mut self, index: usize, name: &str) -> Result<RenameOutcome, Error> {
+        check_index(self.cells.len(), index)?;
+        if !matches!(self.metas[index].kind, Kind::AppCell) {
+            return Err(Error::invalid_input(format!(
+                "cell {index} is a marimo {} block; only an app cell can be named",
+                self.metas[index].kind.label()
+            )));
+        }
+        let previous_name = self.cells[index].marimo_name().map(str::to_string);
+        let requested = (!name.is_empty()).then_some(name);
+        if previous_name.as_deref() == requested {
+            return Ok(RenameOutcome {
+                index,
+                previous_name,
+                name: requested.map(str::to_string),
+                renamed: false,
+                header: self.metas[index].header.clone(),
+            });
+        }
+        if let Some(new_name) = requested {
+            validate_cell_name(new_name)?;
+            if let Some(holder) = self.name_holder(new_name, Some(index)) {
+                return Err(Error::invalid_input(format!(
+                    "cell {holder} already uses the name {new_name:?}; a name addresses one cell, \
+                     so pick a name no other cell has"
+                )));
+            }
+        }
+        let def_name = requested.unwrap_or("_");
+        let renamed_header = HeaderSignature::rename_def(&self.metas[index].header, def_name)
+            .ok_or_else(|| {
+                Error::invalid_input(format!(
+                    "cell {index}'s header is not a function definition this tool can rename; \
+                     repair its signature and retry"
+                ))
+            })?;
+        let meta = &mut self.metas[index];
+        if !meta.edited && meta.block.starts_with(meta.header.as_str()) {
+            // An unedited cell serializes from its captured bytes; splice the
+            // name there too, so the rename cannot re-indent the body or
+            // normalize a markdown cell's wrapper.
+            let tail = meta.block[meta.header.len()..].to_string();
+            meta.block = format!("{renamed_header}{tail}");
+        } else {
+            meta.edited = true;
+        }
+        meta.header = renamed_header.clone();
+        set_marimo_name(&mut self.cells[index], requested);
+        Ok(RenameOutcome {
+            index,
+            previous_name,
+            name: requested.map(str::to_string),
+            renamed: true,
+            header: renamed_header,
+        })
+    }
+
+    /// The index of a cell that already carries `name`, other than `except`.
+    pub(super) fn name_holder(&self, name: &str, except: Option<usize>) -> Option<usize> {
+        self.cells
+            .iter()
+            .enumerate()
+            .find(|(index, cell)| Some(*index) != except && cell.marimo_name() == Some(name))
+            .map(|(index, _)| index)
+    }
+
     /// Restore a cell deleted by `cell_delete`. marimo has no ids, metadata
     /// objects or outputs: an app code or markdown cell is rebuilt from the
     /// payload's source, and a named cell keeps its `def name()` wrapper.
     /// The name is the identity a repeat can match: an identical cell under it
     /// is the earlier restore and answers `already_present`, while a different
-    /// cell under the name is refused, because two `def name()` cells are a
-    /// marimo multiple-definitions error. A setup, function, class, unparsable
+    /// cell under the name is refused, because two cells sharing a name make
+    /// every call that addresses the cell by name ambiguous (marimo itself
+    /// loads such a file). A setup, function, class, unparsable
     /// or broken block is refused because rebuilding its body would silently
     /// change its kind. An anonymous cell has no identity to match, so the
     /// outcome sets `idempotent: false` and the tool warns that a retry adds a
@@ -97,30 +217,24 @@ impl MarimoNotebook {
         }
         // The cell name is part of the app cell's identity: the payload of a
         // named cell carries it, and dropping it would rename the rebuilt
-        // `def foo():` to `def _():`. Preserve it, or refuse a name that
-        // cannot form a valid Python definition.
+        // `def foo():` to `def _():`. Preserve it, and refuse a name that
+        // cannot form a valid definition (the same rules `cell_update`
+        // applies, so both paths accept exactly the same names).
         let name = extra
             .get("marimo")
             .and_then(|marimo| marimo.get("name"))
             .and_then(Value::as_str)
             .map(str::to_string);
-        // `is_identifier` is lexical; a keyword (`def class():`) is still
-        // not a valid definition, so parse the synthetic header too.
-        if let Some(name) = &name
-            && (!ruff_python_stdlib::identifiers::is_identifier(name)
-                || ruff_python_parser::parse_module(&format!("def {name}(): pass\n")).is_err())
-        {
-            return Err(Error::invalid_input(format!(
-                "the deleted cell's name {name:?} is not a valid Python function name; refusing \
-                 to rebuild a cell with that name"
-            )));
+        if let Some(name) = &name {
+            validate_cell_name(name)?;
         }
-        // marimo has no ids: a cell's `def name()` is its identity, so a
-        // second cell with the same name is a graph error
-        // (multiple-definitions). A repeat restore of the SAME cell must not
-        // fail on its own earlier copy: when the cell under that name stores
-        // the payload's body, it is that copy and the restore is a no-op. A
-        // different cell under the name is refused.
+        // marimo has no ids: a cell's name is the stable reference every
+        // tool addresses it by, so two cells under one name make each of
+        // those calls ambiguous (marimo itself accepts the file). A repeat
+        // restore of the SAME cell must not fail on its own earlier copy:
+        // when the cell under that name stores the payload's body, it is
+        // that copy and the restore is a no-op. A different cell under the
+        // name is refused.
         let dropped_fields: Vec<String> = extra.into_keys().filter(|key| key != "marimo").collect();
         if let Some(name) = &name
             && let Some(existing) = self
@@ -138,9 +252,10 @@ impl MarimoNotebook {
                 });
             }
             return Err(Error::invalid_input(format!(
-                "a marimo cell named {name:?} already exists; restoring this payload would \
-                 create a second `def {name}()` and marimo would report multiple-definitions. \
-                 Rename or remove the existing cell, or adjust the payload's name, then restore"
+                "a marimo cell named {name:?} already exists (cell {existing}); restoring this \
+                 payload would give two cells one name, so every call that addresses a cell by \
+                 that name would be ambiguous. Rename or remove the existing cell (cell_update \
+                 with name), or adjust the payload's name, then restore"
             )));
         }
         check_insert_index(self.cells.len(), index)?;
@@ -179,4 +294,21 @@ impl MarimoNotebook {
                 .to_string(),
         )
     }
+}
+
+/// Set or clear the name carrier in `Cell.extra["marimo"]["name"]` that reads
+/// and addressing use. The file carrier is [`super::CellMeta::header`]: a
+/// rename updates both, or the in-memory view and the bytes disagree.
+fn set_marimo_name(cell: &mut Cell, name: Option<&str>) {
+    let mut info = cell
+        .extra
+        .get("marimo")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    match name {
+        Some(name) => info.insert("name".into(), Value::String(name.to_string())),
+        None => info.remove("name"),
+    };
+    cell.extra.insert("marimo".into(), Value::Object(info));
 }

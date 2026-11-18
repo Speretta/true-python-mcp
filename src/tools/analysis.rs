@@ -197,11 +197,11 @@ impl Tpmcp {
         description = "Validate a notebook without writing. Jupyter: nbformat schema subset \
                        (cell types, ids, metadata, outputs, execution_count) plus git conflict \
                        markers. marimo: reactive-graph semantics (multiple definitions, cycles, \
-                       setup-cell root, syntax errors), a markdown cell referencing mo with no \
-                       definition, and stale return/signature drift. Returns findings with \
-                       severity error/warning/info; no findings means the notebook is clean. \
-                       Use it after edits or merges before trusting a file, or notebook_read \
-                       diagnostics to get content and findings in one call.",
+                       setup-cell root, syntax errors), duplicate cell names, a markdown cell \
+                       referencing mo with no definition, and stale return/signature drift. \
+                       Returns findings with severity error/warning/info; no findings means the \
+                       notebook is clean. Use it after edits or merges before trusting a file, or \
+                       notebook_read diagnostics to get content and findings in one call.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

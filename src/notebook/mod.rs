@@ -26,7 +26,7 @@ pub(crate) use marimo::{LintPolicy, Verdict};
 pub use marimo::{MARIMO_VERSION, MarimoNotebook};
 pub use model::check_index;
 pub use model::{Cell, Finding, Format, Notebook, Severity, SourceText, format_from_extension};
-pub use model::{DuplicateOutcome, RestoreOutcome};
+pub use model::{DuplicateOutcome, RenameOutcome, RestoreOutcome};
 pub(crate) use model::{check_insert_index, check_move_index};
 
 /// Detect the format and parse.

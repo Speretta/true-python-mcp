@@ -111,7 +111,8 @@ pub fn classify_anchor(
             EditMode::CellBody => {
                 "\nnote: a notebook cell stores its body only, without the block header or the \
                  file indentation; an old_string copied from a whole @app.cell / @app.function \
-                 block carries text this cell does not contain"
+                 block carries text this cell does not contain. To rename a marimo cell, use \
+                 cell_update with name"
             }
         };
         return Anchor::NotFound {

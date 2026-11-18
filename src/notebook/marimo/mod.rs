@@ -10,8 +10,9 @@
 //! match is left untouched so its layout survives; `notebook_check` reports
 //! an order-only signature mismatch. A cell whose body is only the return
 //! keeps that return in its editable source (marimo's own IR reports it as
-//! empty), and the write path splits it again so the file keeps exactly one
-//! return.
+//! empty), and the write path splits it again so a body that parses keeps
+//! exactly one return (a body that does not parse is replayed verbatim,
+//! since the split needs the parser).
 //!
 //! The root wires the parts: the model (cells and metadata), the parse
 //! pipeline, the graph checks, creation/conversion, lint and scope analysis.
