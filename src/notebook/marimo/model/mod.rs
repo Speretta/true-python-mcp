@@ -10,7 +10,7 @@ mod notebook;
 
 use super::create;
 use super::parse;
-use super::parse::{indent, markdown};
+use super::parse::{indent, markdown, trailing_return};
 use super::scope;
 
 pub struct MarimoNotebook {
@@ -145,19 +145,42 @@ impl MarimoNotebook {
             None => indent::indent_lines(&source, &meta.indent, meta.indent_memory.as_deref()),
         };
         let block = match meta.kind {
-            Kind::AppCell => format!(
-                "{}{}{}",
-                meta.header,
-                body,
-                // why: marimo regenerates the `return` line on save and emits
-                // it even for a cell with no defs (codegen.py replaces the
-                // `(...)` placeholder with nothing). A captured block without
-                // one would serialize a blank body as a bodyless `def _():`,
-                // an IndentationError marimo cannot open.
-                meta.return_suffix
-                    .clone()
-                    .unwrap_or_else(|| create::return_statement(&meta.indent, &[], false))
-            ),
+            Kind::AppCell => {
+                // A source that ends in its own `return` (a return-only cell's
+                // whole source, or a caller-typed trailing return) IS the
+                // body: emitting the tracked suffix as well would write a
+                // second, dead `return` and let the stale one win. A markdown
+                // cell's source is text, never Python, so it is never split.
+                let split = if meta.md.is_none() {
+                    trailing_return(&source)
+                } else {
+                    None
+                };
+                let (body, suffix) = match split {
+                    Some(trailing) => {
+                        let memory = meta.indent_memory.as_deref();
+                        let body = indent::indent_lines(
+                            trailing.body,
+                            &meta.indent,
+                            memory.and_then(|memory| memory.get(..trailing.line)),
+                        );
+                        (body, create::indent_of_statement(meta, &trailing))
+                    }
+                    None => (
+                        body,
+                        // why: marimo regenerates the `return` line on save
+                        // and emits it even for a cell with no defs
+                        // (codegen.py replaces the `(...)` placeholder with
+                        // nothing). A captured block without one would
+                        // serialize a blank body as a bodyless `def _():`, an
+                        // IndentationError marimo cannot open.
+                        meta.return_suffix
+                            .clone()
+                            .unwrap_or_else(|| create::return_statement(&meta.indent, &[], false)),
+                    ),
+                };
+                format!("{}{}{}", meta.header, body, suffix)
+            }
             Kind::Setup => {
                 // why: a body without a statement is an IndentationError.
                 // marimo appends `pass` to a statement-less body (codegen.py

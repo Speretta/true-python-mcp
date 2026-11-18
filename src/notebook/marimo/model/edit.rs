@@ -20,10 +20,12 @@ impl MarimoNotebook {
     }
 
     /// Duplicate one app cell immediately after itself. The copy is rebuilt
-    /// from the source, so the graph identity (name, return, signature) is
-    /// the one any insert would get; there are no ids, metadata or outputs
-    /// to carry. A setup/function/class block is refused: duplicating its
-    /// body would change what it is.
+    /// from the source and keeps the original's header (its `def name(...)`
+    /// wrapper, with parameters the copy's refs still justify) and the return
+    /// the source carries: a return-only cell is nothing but that header and
+    /// its return, so dropping either would duplicate an empty cell. A
+    /// setup/function/class block is refused: duplicating its body would
+    /// change what it is.
     pub(crate) fn duplicate_cell(
         &mut self,
         index: usize,
@@ -42,10 +44,11 @@ impl MarimoNotebook {
             )));
         }
         let source = self.cells[index].source_text().to_string();
+        let name = self.cells[index].marimo_name().map(str::to_string);
         let (cell, meta) = if self.cells[index].is_markdown() {
-            self.new_markdown_cell(&source, None)
+            self.new_markdown_cell(&source, name.as_deref())
         } else {
-            new_app_cell(&source, None)
+            new_app_cell(&source, name.as_deref())
         };
         let at = index + 1;
         self.insert_cell(at, cell, meta);

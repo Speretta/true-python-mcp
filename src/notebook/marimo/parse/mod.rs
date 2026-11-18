@@ -12,4 +12,4 @@ mod document;
 mod scan;
 
 pub use document::is_marimo;
-pub(crate) use document::{guarded_drop, parse};
+pub(crate) use document::{TrailingReturn, guarded_drop, parse, trailing_return};

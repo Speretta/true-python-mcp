@@ -11,7 +11,8 @@ use ruff_python_parser::parse_module;
 use ruff_text_size::Ranged;
 
 use super::{
-    CellMeta, Kind, MarimoNotebook, MdInfo, Segment, parse::guarded_drop, parse::markdown, scope,
+    CellMeta, Kind, MarimoNotebook, MdInfo, Segment, parse::TrailingReturn, parse::guarded_drop,
+    parse::indent, parse::markdown, parse::trailing_return, scope,
 };
 use crate::error::Error;
 use crate::notebook::{Cell, Notebook};
@@ -116,17 +117,22 @@ impl MarimoNotebook {
     /// defs that some cell refs (sorted), and the signature takes exactly the
     /// refs that are not allowed (own defs, setup defs, toplevel names,
     /// unshadowed builtins), sorted, the same expectations check.rs reports
-    /// drift against, so an edited cell never carries a stale-return or
-    /// stale-signature finding. The signature is rebuilt surgically (see
-    /// [`rebuild_header`]): decorator arguments, `async`, the def name, the
-    /// return annotation and every retained parameter's annotation and default
-    /// survive the edit. Parsed-but-unedited cells serialize from their
-    /// captured bytes and are never touched, so roundtrips stay byte-exact.
+    /// drift against, so an edited cell whose body carries no return of its
+    /// own never carries a stale-return or stale-signature finding. The
+    /// signature is rebuilt surgically (see [`rebuild_header`]): decorator
+    /// arguments, `async`, the def name, the return annotation and every
+    /// retained parameter's annotation and default survive the edit. A source
+    /// that ends in its own top-level `return` is preserved verbatim (that is
+    /// the file's return; rewriting it would discard the caller's expression),
+    /// so the tracked suffix mirrors it. Parsed-but-unedited cells serialize
+    /// from their captured bytes and are never touched, so roundtrips stay
+    /// byte-exact.
     /// Very long name lists keep the one-line shape (marimo wraps them into
     /// multiline tuples and rewraps ours on its next save).
     pub(crate) fn canonicalize_edited_cells(&mut self) {
         let summary = self.graph_summary();
-        for (index, meta) in self.metas.iter_mut().enumerate() {
+        for index in 0..self.metas.len() {
+            let meta = &self.metas[index];
             let editable = meta.edited && meta.md.is_none() && matches!(meta.kind, Kind::AppCell);
             if !editable {
                 continue;
@@ -139,32 +145,83 @@ impl MarimoNotebook {
             }
             let exported = summary.returned(info);
             let params = summary.params(info);
-            let blank_line = meta
-                .return_suffix
-                .as_deref()
-                .is_some_and(|suffix| suffix.starts_with('\n'));
-            meta.return_suffix = Some(return_statement(&meta.indent, &exported, blank_line));
+            let source = self.cells[index].source_text();
+            let suffix = match trailing_return(&source) {
+                Some(trailing) => indent_of_statement(meta, &trailing),
+                None => {
+                    let blank_line = meta
+                        .return_suffix
+                        .as_deref()
+                        .is_some_and(|suffix| suffix.starts_with('\n'));
+                    return_statement(&meta.indent, &exported, blank_line)
+                }
+            };
             // A named app cell (`def foo():`) keeps its name through an edit
             // or a restore; only an anonymous cell uses marimo's `_` slot.
-            meta.header = rebuild_header(&meta.header, &params);
+            let header = rebuild_header(&meta.header, &params);
+            let meta = &mut self.metas[index];
+            meta.return_suffix = Some(suffix);
+            meta.header = header;
         }
     }
 
     /// Canonicalize after an app-cell body edit, skipping the full recompute
-    /// when the edit did not change what the cell defines or references: the
-    /// only inputs the return/signature pass reads, so an unchanged footprint
-    /// means no cell can drift. `before` is the cell's source before the edit
-    /// (pass `None` for an insert, which always recomputes).
+    /// when the edit did not change what the cell defines, references, or
+    /// whether its source carries the trailing `return`: the only inputs the
+    /// return/signature pass reads, so an unchanged footprint means no cell
+    /// can drift. `before` is the cell's source before the edit (pass `None`
+    /// for an insert, which always recomputes).
     pub(crate) fn canonicalize_after_edit(&mut self, index: usize, before: Option<&str>) {
+        // Only a Python app cell has a generated return; a markdown source is
+        // text and a setup body has no return line.
+        let app_cell =
+            self.metas[index].md.is_none() && matches!(self.metas[index].kind, Kind::AppCell);
+        let after_source = self.cells[index].source_text();
+        let after_trailing = if app_cell {
+            trailing_return(&after_source)
+        } else {
+            None
+        };
+        // A source that ends in its own return is what the write path emits;
+        // mirror it into the tracked suffix first so the shortcut below and
+        // the drift checker see the return the file will actually carry.
+        if let Some(trailing) = &after_trailing {
+            let suffix = indent_of_statement(&self.metas[index], trailing);
+            self.metas[index].return_suffix = Some(suffix);
+        }
         if let Some(before) = before {
-            let before = scope::analyze(before);
-            let after = scope::analyze(&self.cells[index].source.text());
-            if same_footprint(before.as_ref(), after.as_ref()) {
+            let before_analysis = scope::analyze(before);
+            let after_analysis = scope::analyze(&after_source);
+            // Losing or gaining a source-carried return changes the emitted
+            // block even when defs and refs stay put: the cell's value type
+            // changes with it, so the tracked suffix must be recomputed
+            // instead of surviving as a stale expression.
+            let same_return =
+                !app_cell || trailing_return(before).is_some() == after_trailing.is_some();
+            if same_return && same_footprint(before_analysis.as_ref(), after_analysis.as_ref()) {
                 return;
             }
         }
         self.canonicalize_edited_cells();
     }
+}
+
+/// The tracked `return` suffix for a source that carries its own return: the
+/// statement re-indented, with the recorded per-line indent origins so a
+/// column-0 multiline-string interior inside the expression keeps its bytes.
+/// The trailing newline is dropped: a cell block ends at its last token (the
+/// gap to the next block is a literal segment), the shape [`return_statement`]
+/// emits.
+pub(super) fn indent_of_statement(meta: &CellMeta, trailing: &TrailingReturn<'_>) -> String {
+    let memory = meta.indent_memory.as_deref();
+    let mut suffix = indent::indent_lines(
+        trailing.statement,
+        &meta.indent,
+        memory.and_then(|memory| memory.get(trailing.line..)),
+    );
+    let trimmed = suffix.trim_end_matches('\n').len();
+    suffix.truncate(trimmed);
+    suffix
 }
 
 /// A markdown cell stores raw Markdown. A caller that pastes a whole

@@ -36,6 +36,12 @@ impl AnyNotebook {
         let mut outputs_dropped = false;
         for (index, cell) in self.cells().iter().enumerate() {
             let text = cell.source_text();
+            // A Jupyter cell runs at module level, so a marimo app cell's
+            // generated `return` is invalid there (ruff F706): the value
+            // expression replaces it, and the cell keeps computing the same
+            // value. A body that ends in its own `return` (a return-only cell
+            // is entirely that) is handled the same way.
+            let mut target_text = None;
             let cell_type = match target {
                 Format::Marimo => {
                     if cell.cell_type == "raw" {
@@ -70,10 +76,14 @@ impl AnyNotebook {
                             "cell {index}: marimo {kind} block exported as a plain code cell"
                         ));
                     }
+                    if cell.marimo_kind() == Some("cell") && !cell.is_markdown() {
+                        target_text = Some(super::marimo::jupyter_source(&text));
+                    }
                     cell.cell_type.as_str()
                 }
             };
-            notebook.insert(notebook.cells().len(), cell_type, &text)?;
+            let text = target_text.as_deref().unwrap_or(&text);
+            notebook.insert(notebook.cells().len(), cell_type, text)?;
         }
         if outputs_dropped {
             warnings

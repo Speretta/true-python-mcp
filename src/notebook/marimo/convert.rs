@@ -1,6 +1,7 @@
 //! Conversion of marimo notebooks: what converting one to another format
 //! leaves behind.
 
+use super::parse::trailing_return;
 use super::{MarimoNotebook, Segment};
 
 impl MarimoNotebook {
@@ -32,6 +33,21 @@ impl MarimoNotebook {
             ));
         }
         warnings
+    }
+}
+
+/// A marimo app cell's source as Jupyter code. A Jupyter cell is executed at
+/// module level, where a `return` is invalid (ruff F706), so the trailing
+/// `return` marimo generates becomes its value expression; a bare return
+/// disappears. Everything before the return is kept (comments included), and
+/// a source without a trailing return is returned unchanged.
+pub(crate) fn jupyter_source(source: &str) -> String {
+    match trailing_return(source) {
+        Some(trailing) => match trailing.value {
+            Some(value) => format!("{}{value}", trailing.body),
+            None => trailing.body.trim_end().to_string(),
+        },
+        None => source.to_string(),
     }
 }
 
