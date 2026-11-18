@@ -3,44 +3,11 @@
 //! answer in one fenced block, and `cell_restore` rebuilds every field from
 //! it. Sibling of tests/tools_cells_restore_markdown.rs.
 
-use tpmcp_test_support::{Must, Server, revision_of, temp_dir};
+use tpmcp_test_support::{Must, Server, json_blocks, revision_of, temp_dir};
 
 const BIN: &str = env!("CARGO_BIN_EXE_tpmcp");
 
 use serde_json::{Value, json};
-
-/// Every fenced block whose info string is `json`: (fence length, body). The
-/// payload block's fence grows when a cell's own source contains a backtick
-/// fence, so the parser reads the opening run instead of assuming three
-/// backticks.
-fn json_blocks(text: &str) -> Vec<(usize, String)> {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut blocks = Vec::new();
-    let mut position = 0;
-    while position < lines.len() {
-        let line = lines[position];
-        let run = line.len() - line.trim_start_matches('`').len();
-        if run < 3 {
-            position += 1;
-            continue;
-        }
-        let info = line[run..].trim();
-        let mut end = position + 1;
-        while end < lines.len() {
-            let close = lines[end];
-            let close_run = close.len() - close.trim_start_matches('`').len();
-            if close_run >= run && close[close_run..].trim().is_empty() {
-                break;
-            }
-            end += 1;
-        }
-        if info == "json" && end < lines.len() {
-            blocks.push((run, lines[position + 1..end].join("\n")));
-        }
-        position = end + 1;
-    }
-    blocks
-}
 
 /// N3: the default markdown delete answer stays readable (header, brief
 /// source, outputs summary) and carries the machine payload in exactly one
@@ -89,6 +56,23 @@ fn cell_delete_markdown_carries_the_restore_payload() {
     );
     let blocks = json_blocks(&text);
     assert_eq!(blocks.len(), 1, "exactly one fenced JSON block: {text}");
+    // The payload block comes before the human summary so a cap that drops
+    // the tail cannot lose the machine part.
+    let block_line = text
+        .lines()
+        .position(|line| {
+            let run = line.len() - line.trim_start_matches('`').len();
+            run >= 3 && line[run..].trim() == "json"
+        })
+        .must_msg("the payload block is present");
+    let header_line = text
+        .lines()
+        .position(|line| line.starts_with("### ["))
+        .must_msg("the human header is present");
+    assert!(
+        block_line < header_line,
+        "the payload must precede the human view: {text}"
+    );
     let payload: Value = serde_json::from_str(&blocks[0].1).must_msg("the block body is JSON");
     assert_eq!(
         payload["deleted"][0]["extra"]["metadata"],

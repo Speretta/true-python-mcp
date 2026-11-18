@@ -146,6 +146,12 @@ and preserves its text.
 | `file_move` | The `mv` counterpart (only with `--file-tools`): the same verified copy, then the source is removed. The removal runs only after the copy is verified, so a failed move never loses bytes; if only the removal fails, the answer says so and `dest` stands. Refuses a source and dest that name the same file. |
 | `file_delete` | The `rm` counterpart (only with `--file-tools`). Takes an optional `revision` to refuse deleting anything but that exact file; without one it deletes unconditionally, like `rm`. Returns the revision of the bytes it removed. It reads the file first (to report that revision and honor the revision guard), so it refuses a file over the 32 MiB read cap or one that is not readable text; it is not a bare unlink. |
 
+`cell_delete` puts the restore payload block before the human summary, so a
+cap that drops the tail keeps the machine-readable part. The markdown answer
+is not capped: deleting a cell with a 100 KB output produces an answer of
+about 100 KB. `format=json` returns the same `deleted` array without the human
+summary.
+
 Notebook outputs, execution counts, and metadata keep their values, and
 only the cell you edit changes. One boundary to know: a file in Jupyter's
 standard layout round-trips byte-for-byte. A file in an unusual layout

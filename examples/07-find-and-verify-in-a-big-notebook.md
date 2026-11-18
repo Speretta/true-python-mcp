@@ -363,11 +363,15 @@ deleted 1 cell(s) (0-based indexes)
 path: examples/demo/report.ipynb
 revision: b3:f4a598f6c0a15eb3
 
+restore payloads (pass one `deleted` entry to cell_restore):
+```json
+{"deleted":[{"cell_type":"code","extra":{"execution_count":1,"id":"3a946cdd","metadata":{},"outputs":[]},"index":1,"source":"import statistics"}]}
+```
+
 ### [1] code · exec 1 · 1 lines · id 3a946cdd
 ```python
-   1 | import statistics
+import statistics
 ```
-metadata: {}
 ````
 
 ## Step 9: Final verification (`notebook_read`)

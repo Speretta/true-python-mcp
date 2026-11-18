@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::error::Error;
 use crate::fs;
 use crate::notebook::Notebook;
-use crate::render::{self, Detail, Format, WithOutputs};
+use crate::render::{self, Format};
 use crate::server::Tpmcp;
 use crate::tools::{blocking, mutation_result, with_notebook};
 
@@ -196,16 +196,10 @@ impl Tpmcp {
                         // The human view stays readable and brief: the
                         // header names the cell, the source is truncated at
                         // the brief limit, and the outputs are a summary.
-                        // The fenced payload below is the only complete
+                        // The fenced payload above is the only complete
                         // representation, so the source is never rendered
                         // twice in full.
-                        let block = render::cell_markdown(
-                            index,
-                            &cell,
-                            Detail::Brief,
-                            WithOutputs::Summary,
-                            None,
-                        );
+                        let block = render::cell_markdown_for_delete(index, &cell);
                         rendered.push(block);
                         deleted.push(json!({
                             "index": index,
@@ -230,9 +224,12 @@ impl Tpmcp {
                 Format::Markdown => {
                     let body = payload.to_string();
                     let fence = render::code_fence(&body);
+                    // The payload comes first so a downstream cap that drops
+                    // the tail keeps the machine-readable part; the human
+                    // summary follows it.
                     let extra = format!(
-                        "{}\n\nrestore payloads (pass one `deleted` entry to cell_restore):\n\
-                         {fence}json\n{body}\n{fence}",
+                        "restore payloads (pass one `deleted` entry to cell_restore):\n\
+                         {fence}json\n{body}\n{fence}\n\n{}",
                         rendered.join("\n\n").trim_end()
                     );
                     mutation_result(

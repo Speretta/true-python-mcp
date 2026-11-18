@@ -12,6 +12,8 @@
 // `let _ =`.
 use serde::Deserialize;
 
+use std::borrow::Cow;
+
 use crate::notebook::Cell;
 
 pub mod diagnostics;
@@ -20,6 +22,43 @@ pub mod search;
 mod output;
 
 pub use diagnostics::{Lint, diagnostic_line, diagnostics_markdown, finding_line};
+
+/// Maximum characters of a notebook-derived value shown inline in a markdown
+/// header or summary; longer values are cut and marked with `...`.
+const INLINE_VALUE_CHARS: usize = 80;
+
+/// A one-line, fence-safe form of a notebook-derived value for a markdown
+/// header or output summary. Backticks, control characters (including CR and
+/// LF) and the Unicode line separators become spaces, and the result is
+/// capped, so a value stored in a file can never open or close a fence or
+/// push the rest of the line out of view. Ordinary values pass through
+/// unchanged.
+pub(crate) fn inline_value(value: &str) -> Cow<'_, str> {
+    let mut count = 0;
+    let mut unsafe_seen = false;
+    for ch in value.chars() {
+        count += 1;
+        unsafe_seen |= is_inline_unsafe(ch);
+    }
+    if !unsafe_seen && count <= INLINE_VALUE_CHARS {
+        return Cow::Borrowed(value);
+    }
+    let mut out = String::with_capacity(value.len().min(INLINE_VALUE_CHARS * 4));
+    for (position, ch) in value.chars().enumerate() {
+        if position == INLINE_VALUE_CHARS {
+            out.push_str("...");
+            break;
+        }
+        out.push(if is_inline_unsafe(ch) { ' ' } else { ch });
+    }
+    Cow::Owned(out)
+}
+
+/// True for a character that can end the current line or start/close a
+/// backtick fence inside it.
+fn is_inline_unsafe(ch: char) -> bool {
+    ch == '`' || ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')
+}
 
 #[derive(Debug, Clone, Copy, Default, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -81,5 +120,5 @@ mod view;
 
 // A machine payload embedded in a markdown answer must close its own fence,
 // never the content's: the shortest fence is computed from the payload.
-pub(crate) use view::code_fence;
 pub use view::{cell_markdown, markdown_export, notebook_json, notebook_markdown, unified_diff};
+pub(crate) use view::{cell_markdown_for_delete, code_fence};

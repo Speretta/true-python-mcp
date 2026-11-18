@@ -277,3 +277,36 @@ pub fn concise_entries(stdout: &str) -> Vec<(String, String)> {
         })
         .collect()
 }
+
+/// Every fenced block whose info string is `json`, as `(fence length, body)`.
+/// The payload block's fence grows when notebook content contains a backtick
+/// fence, so the parser reads the opening run instead of assuming three
+/// backticks.
+pub fn json_blocks(text: &str) -> Vec<(usize, String)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut blocks = Vec::new();
+    let mut position = 0;
+    while position < lines.len() {
+        let line = lines[position];
+        let run = line.len() - line.trim_start_matches('`').len();
+        if run < 3 {
+            position += 1;
+            continue;
+        }
+        let info = line[run..].trim();
+        let mut end = position + 1;
+        while end < lines.len() {
+            let close = lines[end];
+            let close_run = close.len() - close.trim_start_matches('`').len();
+            if close_run >= run && close[close_run..].trim().is_empty() {
+                break;
+            }
+            end += 1;
+        }
+        if info == "json" && end < lines.len() {
+            blocks.push((run, lines[position + 1..end].join("\n")));
+        }
+        position = end + 1;
+    }
+    blocks
+}

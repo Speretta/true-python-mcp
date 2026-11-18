@@ -211,19 +211,24 @@ deleted 1 cell(s) (0-based indexes)
 path: examples/demo/survey.py
 revision: b3:be4d9dfdc2f82ea1
 
+restore payloads (pass one `deleted` entry to cell_restore):
+```json
+{"deleted":[{"cell_type":"code","extra":{"marimo":{"kind":"broken"}},"index":3,"source":"@app.cell\ndef _():\n    !pip install seaborn\n    return"}]}
+```
+
 ### [3] code (broken) · 4 lines
 ```python
-   1 | @app.cell
-   2 | def _():
-   3 |     !pip install seaborn
-   4 |     return
+@app.cell
+def _():
+    !pip install seaborn
+    return
 ```
 ````
 
-The markdown answer renders the deleted cell; the JSON answer in step 9 shows
-the whole payload (source and the marimo kind). `cell_restore` rebuilds app
-cells only, so a broken block cannot be put back; the repair goes forward
-instead.
+The markdown answer carries the full payload in the fenced block (source and
+the marimo kind); the JSON answer in step 9 returns the same `deleted` array.
+`cell_restore` rebuilds app cells only, so a broken block cannot be put back;
+the repair goes forward instead.
 
 ## Step 6: Insert the replacement (`cell_insert`)
 

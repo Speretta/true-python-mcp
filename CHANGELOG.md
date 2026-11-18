@@ -16,10 +16,12 @@ release.
 
 - `cell_delete`'s default markdown answer now embeds the full restore payload
   in one fenced JSON block: the same `deleted` array the JSON answer returns,
-  so `cell_restore` works without switching format. The metadata summary is
-  gone (the payload carries it), the human part stays brief, and a cell source
+  so `cell_restore` works without switching format. The block comes first so a
+  cap that drops the tail keeps it; the human summary follows and stays brief.
+  The metadata summary is gone (the payload carries it). A cell source
   containing a backtick fence grows its own fence instead of closing the block
-  early.
+  early, and notebook-derived header values (cell type, id, name, MIME and
+  stream names) are sanitized so a file cannot forge a second block.
 
 ## [0.3.3] - 2026-11-12
 

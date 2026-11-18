@@ -8,12 +8,22 @@ use similar::{ChangeTag, TextDiff};
 use crate::notebook::{AnyNotebook, Cell, Notebook, SourceText};
 
 use super::output::{self, summarize, write_outputs};
-use super::{Detail, Window, WithOutputs};
+use super::{Detail, Window, WithOutputs, inline_value};
 
 const BRIEF_SOURCE_LINES: usize = 40;
 /// Rough markdown overhead per cell (header line, source fences, output
 /// summary line), used as a buffer capacity hint.
 const PER_CELL_MARKDOWN_OVERHEAD: usize = 96;
+
+/// Which truncation advice a brief cell view carries when the source is cut
+/// at [`BRIEF_SOURCE_LINES`]. `Detail` points at a `detail` argument the
+/// caller has; `Payload` is for `cell_delete`, where the cell is gone and
+/// the restore payload above is the complete copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SourceHint {
+    Detail,
+    Payload,
+}
 
 pub fn notebook_markdown(
     path: &str,
@@ -41,7 +51,15 @@ pub fn notebook_markdown(
         out.push('\n');
         match detail {
             Detail::Outline => write_cell_outline(&mut out, index, cell),
-            _ => write_cell_markdown(&mut out, index, cell, detail, with_outputs, output_limit),
+            _ => write_cell_markdown(
+                &mut out,
+                index,
+                cell,
+                detail,
+                with_outputs,
+                output_limit,
+                SourceHint::Detail,
+            ),
         }
     }
     out
@@ -86,7 +104,33 @@ pub fn cell_markdown(
     output_limit: Option<usize>,
 ) -> String {
     let mut out = String::with_capacity(source_byte_len(cell) + PER_CELL_MARKDOWN_OVERHEAD);
-    write_cell_markdown(&mut out, index, cell, detail, with_outputs, output_limit);
+    write_cell_markdown(
+        &mut out,
+        index,
+        cell,
+        detail,
+        with_outputs,
+        output_limit,
+        SourceHint::Detail,
+    );
+    out
+}
+
+/// The delete answer's human view: brief source and outputs summary, with a
+/// truncation hint that points at the restore payload instead of the
+/// `detail` argument `cell_delete` does not have. The payload block is the
+/// complete copy, so the source is never rendered in full here.
+pub(crate) fn cell_markdown_for_delete(index: usize, cell: &Cell) -> String {
+    let mut out = String::with_capacity(source_byte_len(cell) + PER_CELL_MARKDOWN_OVERHEAD);
+    write_cell_markdown(
+        &mut out,
+        index,
+        cell,
+        Detail::Brief,
+        WithOutputs::Summary,
+        None,
+        SourceHint::Payload,
+    );
     out
 }
 
@@ -99,10 +143,11 @@ fn write_cell_markdown(
     detail: Detail,
     with_outputs: WithOutputs,
     output_limit: Option<usize>,
+    hint: SourceHint,
 ) {
-    let _ = write!(out, "### [{index}] {}", cell.cell_type);
+    let _ = write!(out, "### [{index}] {}", inline_value(&cell.cell_type));
     if let Some(kind) = cell.block_label() {
-        let _ = write!(out, " ({kind})");
+        let _ = write!(out, " ({})", inline_value(kind));
     }
     if let Some(count) = cell.execution_count() {
         let _ = write!(out, " · exec {count}");
@@ -111,13 +156,13 @@ fn write_cell_markdown(
     let lines = crate::fs::logical_lines(&source);
     let _ = write!(out, " · {} lines", lines.len());
     if let Some(id) = cell.id() {
-        let _ = write!(out, " · id {id}");
+        let _ = write!(out, " · id {}", inline_value(id));
     }
     if let Some(name) = cell.marimo_name() {
-        let _ = write!(out, " · name {name}");
+        let _ = write!(out, " · name {}", inline_value(name));
     }
     out.push('\n');
-    write_source_block(out, &cell.cell_type, &source, &lines, detail);
+    write_source_block(out, &cell.cell_type, &source, &lines, detail, hint);
     write_outputs(out, cell, detail, with_outputs, output_limit);
 }
 
@@ -127,13 +172,13 @@ fn write_cell_markdown(
 fn write_cell_outline(out: &mut String, index: usize, cell: &Cell) {
     let source = cell.source_text();
     let line_count = logical_line_count(&source);
-    let first = outline_first_line(&source);
-    let _ = write!(out, "### [{index}] {}", cell.cell_type);
+    let first = inline_value(outline_first_line(&source));
+    let _ = write!(out, "### [{index}] {}", inline_value(&cell.cell_type));
     if let Some(kind) = cell.block_label() {
-        let _ = write!(out, " ({kind})");
+        let _ = write!(out, " ({})", inline_value(kind));
     }
     if let Some(name) = cell.marimo_name() {
-        let _ = write!(out, " · name {name}");
+        let _ = write!(out, " · name {}", inline_value(name));
     }
     let _ = writeln!(out, " · {line_count} lines · {first}");
 }
@@ -155,13 +200,16 @@ fn outline_first_line(source: &str) -> &str {
 /// (the numbers `cell_set_source` line ranges refer to), brief shows the
 /// first [`BRIEF_SOURCE_LINES`] lines raw. The fence outgrows any backtick
 /// run in the source, so a cell that itself contains a fence cannot close
-/// the block early.
+/// the block early. A truncated brief view carries `hint`: `Detail` keeps the
+/// `detail=full` advice inside the fence, `Payload` omits it there and says
+/// outside the fence that the restore payload above is the complete copy.
 fn write_source_block(
     out: &mut String,
     cell_type: &str,
     source: &str,
     lines: &[&str],
     detail: Detail,
+    hint: SourceHint,
 ) {
     let language = match cell_type {
         "code" => "python",
@@ -184,7 +232,8 @@ fn write_source_block(
             }
         }
     }
-    if shown < lines.len() {
+    let truncated = shown < lines.len();
+    if truncated && hint == SourceHint::Detail {
         let _ = writeln!(
             out,
             "... {} more lines (use detail=full)",
@@ -193,6 +242,13 @@ fn write_source_block(
     }
     out.push_str(&fence);
     out.push('\n');
+    if truncated && hint == SourceHint::Payload {
+        let _ = writeln!(
+            out,
+            "human view truncated: showing the first {shown} of {} source lines; the restore payload above holds the full cell",
+            lines.len()
+        );
+    }
 }
 
 /// Unified diff between two source texts, used by `cell_edit`.
@@ -303,7 +359,10 @@ fn warn_attachments(index: usize, cell: &Cell, warnings: &mut Vec<String>) {
     if attachments.is_empty() {
         return;
     }
-    let names: Vec<&str> = attachments.keys().map(String::as_str).collect();
+    let names: Vec<String> = attachments
+        .keys()
+        .map(|name| inline_value(name).into_owned())
+        .collect();
     warnings.push(format!(
         "cell {index}: attachments not exported ({})",
         names.join(", ")

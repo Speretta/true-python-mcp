@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 
 use serde_json::Value;
 
-use super::{Detail, WithOutputs};
+use super::{Detail, WithOutputs, inline_value};
 use crate::notebook::{Cell, MimePart, OutputView};
 
 /// Maximum bytes shown per output payload in full mode; truncation backs off
@@ -63,11 +63,18 @@ pub(super) fn summarize(outputs: &[Value]) -> String {
 /// `execute_result[text/plain,image/png]`, `error`.
 fn output_summary(output: &Value) -> String {
     let view = OutputView::new(output);
-    let kind = view.kind();
+    let kind = inline_value(view.kind());
     match view.data_mimes() {
-        Some(mimes) => format!("{kind}[{}]", mimes.join(",")),
+        Some(mimes) => {
+            let joined = mimes
+                .into_iter()
+                .map(|mime| inline_value(mime).into_owned())
+                .collect::<Vec<String>>()
+                .join(",");
+            format!("{kind}[{joined}]")
+        }
         None => match view.name() {
-            Some(name) => format!("{kind}({name})"),
+            Some(name) => format!("{kind}({})", inline_value(name)),
             None => kind.to_string(),
         },
     }
@@ -98,9 +105,13 @@ pub(super) fn export_outputs(
         rendered.push('\n');
     }
     if !binaries.is_empty() {
+        let names: Vec<String> = binaries
+            .into_iter()
+            .map(|mime| inline_value(mime).into_owned())
+            .collect();
         warnings.push(format!(
             "cell {index}: binary outputs not exported ({})",
-            binaries.join(", ")
+            names.join(", ")
         ));
     }
     out.push_str("\noutputs:\n");
@@ -116,13 +127,15 @@ fn render_output_full(output: &Value, detail: Detail, output_limit: Option<usize
     match kind {
         "stream" => format!(
             "stream({}):\n{}",
-            view.stream_name(),
+            inline_value(view.stream_name()),
             indent(&truncate(&view.text(), detail, output_limit))
         ),
         "error" => {
             let (ename, evalue) = view.error_identity().unwrap_or_default();
             format!(
-                "error: {ename}: {evalue}\n{}",
+                "error: {}: {}\n{}",
+                inline_value(&ename),
+                inline_value(&evalue),
                 indent(&truncate(&view.traceback_display(), detail, output_limit))
             )
         }
@@ -138,10 +151,12 @@ fn render_output_full(output: &Value, detail: Detail, output_limit: Option<usize
                             indent(&truncate(&text, detail, output_limit))
                         )
                     }
-                    MimePart::Binary { mime, bytes } => format!("{mime}: <{bytes} bytes>"),
+                    MimePart::Binary { mime, bytes } => {
+                        format!("{}: <{bytes} bytes>", inline_value(mime))
+                    }
                 })
                 .collect();
-            format!("{kind} {}\n", parts.join(" | "))
+            format!("{} {}\n", inline_value(kind), parts.join(" | "))
         }
     }
 }
