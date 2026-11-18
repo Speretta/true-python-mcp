@@ -4,6 +4,11 @@
 # local progress notes (not committed)
 PROGRESS.local.md
 
+# local provider credentials (never commit)
+.env
+.env.local
+.env.*.local
+
 # benchmark workspace (regenerate with bench/measure.sh; the tpmcp binary
 # is the musl release asset, downloaded - see COMPARISON.md methodology)
 bench/tpmcp/tpmcp
