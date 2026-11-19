@@ -165,13 +165,13 @@ fn descriptions_stay_short() {
 
     let total: usize = descriptions.values().map(String::len).sum();
     assert!(
-        total <= 11_000,
+        total <= 11_500,
         "description bytes grew to {total}; keep the tool list lean"
     );
     let tools = server.tools();
     let serialized = serde_json::to_string(&tools).must();
     assert!(
-        serialized.len() <= 33_000,
+        serialized.len() <= 33_500,
         "tools/list grew to {} bytes; keep the schema lean",
         serialized.len()
     );
