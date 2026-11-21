@@ -6,6 +6,10 @@ mod edit;
 mod io;
 
 pub use args::CellType;
+pub(crate) use args::{
+    IndexSchema, SignedIndexSchema, deserialize_index, deserialize_opt_index,
+    deserialize_opt_signed_index,
+};
 pub use edit::{
     Anchor, EditMode, EditOptions, OnStale, apply_edit, check_edit_request, classify_anchor,
     replace_anchor,

@@ -34,12 +34,14 @@ impl Tpmcp {
         title = "Read Notebook",
         description = "Read a notebook (Jupyter .ipynb or marimo .py) as indexed, \
                        token-efficient markdown or JSON. detail=outline lists each cell \
-                       without its body; query filters cells, and diagnostics attaches \
-                       validation and lint findings. Returns the revision required by all \
-                       mutating tools. Never read notebooks as raw JSON or Python. A file that \
-                       is not a notebook (a .md export, a corrupt .ipynb, any readable text) \
-                       comes back as raw numbered lines under a fallback marker; there \
-                       start/limit page through lines and query filters them. Example: \
+                       without its body; notebook_search filters cells by content or failure, \
+                       and diagnostics attaches \
+                       validation and lint findings. start/limit page through cells. Returns \
+                       the revision required by \
+                       all mutating tools. Never read notebooks as raw JSON or Python. A file \
+                       that is not a notebook (a .md export, a corrupt .ipynb, any readable \
+                       text) comes back as raw numbered lines under a fallback marker; there \
+                       start/limit page through lines. Example: \
                        {\"path\": \"nb.ipynb\", \"detail\": \"outline\"}.",
         annotations(
             read_only_hint = true,

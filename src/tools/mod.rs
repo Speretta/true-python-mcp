@@ -23,3 +23,7 @@ pub use shared::{
     check_edit_request, classify_anchor, mutation_result, read_notebook, replace_anchor,
     resolve_text_or_file, respond, with_notebook,
 };
+pub(crate) use shared::{
+    IndexSchema, SignedIndexSchema, deserialize_index, deserialize_opt_index,
+    deserialize_opt_signed_index,
+};

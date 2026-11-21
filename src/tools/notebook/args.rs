@@ -8,9 +8,10 @@ use serde::Deserialize;
 
 use crate::notebook::Format as NotebookFormat;
 use crate::render::{Detail, Format, WithOutputs};
-use crate::tools::CellType;
+use crate::tools::{CellType, IndexSchema, deserialize_opt_index};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct NotebookReadArgs {
     /// Path to the notebook file (.ipynb or marimo .py).
     pub path: PathBuf,
@@ -22,14 +23,18 @@ pub struct NotebookReadArgs {
     /// "none", "summary" (default) or "full" output rendering.
     #[serde(default)]
     pub with_outputs: WithOutputs,
-    /// First cell index to render (0-based, default 0).
-    #[serde(default)]
+    /// First cell index (0-based, default 0). Integer or decimal string.
+    #[serde(default, deserialize_with = "deserialize_opt_index")]
+    #[schemars(with = "Option<IndexSchema>")]
     pub start: Option<usize>,
-    /// Maximum number of cells to render (default: all).
-    #[serde(default)]
+    /// Maximum cells to render (default: all). Integer or decimal string.
+    #[serde(default, deserialize_with = "deserialize_opt_index")]
+    #[schemars(with = "Option<IndexSchema>")]
     pub limit: Option<usize>,
-    /// Cap on each output payload in full mode, in bytes (default 4000).
-    #[serde(default)]
+    /// Cap per output payload in full mode, in bytes (default 4000). Integer
+    /// or decimal string.
+    #[serde(default, deserialize_with = "deserialize_opt_index")]
+    #[schemars(with = "Option<IndexSchema>")]
     pub output_limit: Option<usize>,
     /// Validation to attach: "none" (default), "check", or "check+lint".
     /// Findings carry 0-based cell indexes. If ruff cannot lint, the read still
@@ -66,11 +71,15 @@ pub struct NotebookSearchArgs {
     /// Only cells of this type.
     #[serde(default)]
     pub cell_type: Option<CellType>,
-    /// First matching cell to return (0-based over the match list).
-    #[serde(default)]
+    /// First matching cell (0-based over the matches). Integer or decimal
+    /// string.
+    #[serde(default, deserialize_with = "deserialize_opt_index")]
+    #[schemars(with = "Option<IndexSchema>")]
     pub start: Option<usize>,
-    /// Maximum number of matching cells to return (default: all).
-    #[serde(default)]
+    /// Maximum matching cells to return (default: all). Integer or decimal
+    /// string.
+    #[serde(default, deserialize_with = "deserialize_opt_index")]
+    #[schemars(with = "Option<IndexSchema>")]
     pub limit: Option<usize>,
     /// "markdown" (default) or "json".
     #[serde(default)]
@@ -89,6 +98,7 @@ pub enum DiagnosticsLevel {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct NewCell {
     /// Type of the cell to create.
     pub cell_type: CellType,
@@ -101,11 +111,13 @@ pub struct NewCell {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct NotebookCreateArgs {
     /// Path of the notebook to create; must not exist yet. The extension picks
     /// .ipynb Jupyter, .py marimo, or .md export.
     pub path: PathBuf,
-    /// Initial cells for a fresh notebook. Mutually exclusive with from_path.
+    /// Initial cells for a fresh notebook: an array of objects, each
+    /// `{"cell_type": ..., "source": ...}`. Mutually exclusive with from_path.
     #[serde(default)]
     pub cells: Option<Vec<NewCell>>,
     /// Existing notebook to convert (.ipynb to marimo .py or .md, marimo .py to

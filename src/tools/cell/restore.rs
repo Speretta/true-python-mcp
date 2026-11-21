@@ -34,7 +34,8 @@ impl Tpmcp {
                        the same no-op, otherwise the name is refused, as is a block cell. Where no \
                        id can match (nbformat < 4.5, id-less payload, anonymous marimo) a retried \
                        restore duplicates; the answer warns. Inserts at index (0-based; default the \
-                       recorded one, clamped). Returns the new revision. The only tool that \
+                       recorded one, clamped). Returns the new \
+                       revision. The only tool that \
                        restores stored outputs. Example: {\"cell\": <one deleted entry>, \"index\": 2}.",
         annotations(
             read_only_hint = false,
@@ -225,9 +226,9 @@ impl Tpmcp {
         title = "Update Cell Properties",
         description = "Change cell properties: type (code, markdown, raw), metadata (Jupyter \
                        only; full replace, previous value returned), clear outputs (Jupyter \
-                       only), and/or a marimo name (\"\" clears it to def _()). Give cells \
-                       (index, Jupyter id or marimo name); omit cells only to clear outputs \
-                       everywhere (name needs one target). At least one property. A rename \
+                       only), and/or a marimo name (\"\" clears it to def _()). cells is always an \
+                       array (index, Jupyter id or marimo name), even for one; omit it only to \
+                       clear outputs everywhere (name needs one target). At least one property. A rename \
                        changes only the def name (decorators, async and annotations stay; a \
                        `def` with an inline body is refused). Jupyter has ids, not names. \
                        Jupyter conversions disclose dropped outputs and the count; a \

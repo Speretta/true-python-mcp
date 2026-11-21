@@ -78,7 +78,8 @@ impl ServerHandler for Tpmcp {
             .with_instructions(
                 "Python and Jupyter/marimo notebook server. Read notebooks (Jupyter .ipynb and \
                  marimo .py) with notebook_read; never read them as raw JSON or Python. \
-                 detail=outline lists cells, query filters content, and diagnostics attaches \
+                 detail=outline lists cells, and notebook_search filters cells by content or \
+                 failure; diagnostics attaches \
                  validation and lint findings. Edit with cell_edit (surgical replacement) or \
                  cell_set_source (whole cell or 1-based line range); cell_insert, \
                  cell_duplicate, cell_delete, cell_restore, cell_move and cell_update cover \

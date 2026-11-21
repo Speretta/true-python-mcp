@@ -10,8 +10,11 @@ use serde_json::{Map, Value};
 
 use super::resolve::CellRef;
 use crate::render::Format;
-use crate::tools::CellType;
 use crate::tools::notebook::NewCell;
+use crate::tools::{
+    CellType, IndexSchema, SignedIndexSchema, deserialize_index, deserialize_opt_index,
+    deserialize_opt_signed_index,
+};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CellEditArgs {
@@ -50,11 +53,14 @@ pub struct CellSetSourceArgs {
     #[serde(default)]
     pub source_file: Option<PathBuf>,
     /// First 1-based line to replace; requires end_line. Omit both for the
-    /// whole cell.
-    #[serde(default)]
+    /// whole cell. Integer or decimal string.
+    #[serde(default, deserialize_with = "deserialize_opt_index")]
+    #[schemars(with = "Option<IndexSchema>")]
     pub start_line: Option<usize>,
-    /// Last 1-based line to replace (inclusive); requires start_line.
-    #[serde(default)]
+    /// Last 1-based line to replace (inclusive); requires start_line. Integer
+    /// or decimal string.
+    #[serde(default, deserialize_with = "deserialize_opt_index")]
+    #[schemars(with = "Option<IndexSchema>")]
     pub end_line: Option<usize>,
     /// Current revision (from a read or the last mutation).
     pub revision: String,
@@ -67,8 +73,9 @@ pub struct CellSetSourceArgs {
 pub struct CellInsertArgs {
     /// Path to the notebook file.
     pub path: PathBuf,
-    /// 0-based position for the new cells; defaults to appending at the end.
-    #[serde(default)]
+    /// 0-based insertion position; default: append. Integer or decimal string.
+    #[serde(default, deserialize_with = "deserialize_opt_index")]
+    #[schemars(with = "Option<IndexSchema>")]
     pub index: Option<usize>,
     /// Cells to insert, in order. Mutually exclusive with the single-cell form.
     #[serde(default)]
@@ -114,8 +121,9 @@ pub struct CellDeleteArgs {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DeletedCell {
-    /// Index the cell had when it was deleted (0-based).
-    #[serde(default)]
+    /// Index when deleted (0-based). Integer or decimal string.
+    #[serde(default, deserialize_with = "deserialize_index")]
+    #[schemars(with = "IndexSchema")]
     pub index: usize,
     /// The cell's type.
     pub cell_type: CellType,
@@ -151,8 +159,10 @@ pub struct CellRestoreArgs {
     pub path: PathBuf,
     /// One entry of the `deleted` array from cell_delete, unchanged.
     pub cell: DeletedCell,
-    /// 0-based insertion index; default: the recorded index, clamped.
-    #[serde(default)]
+    /// 0-based insertion index; default the recorded index, clamped. Integer
+    /// or decimal string.
+    #[serde(default, deserialize_with = "deserialize_opt_index")]
+    #[schemars(with = "Option<IndexSchema>")]
     pub index: Option<usize>,
     /// Current revision (from a read or the last mutation).
     pub revision: String,
@@ -177,7 +187,7 @@ impl CellRestoreArgs {
 struct CellRestoreArgsRaw {
     path: PathBuf,
     cell: Value,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_index")]
     index: Option<usize>,
     revision: String,
     #[serde(default)]
@@ -260,9 +270,10 @@ pub struct CellMoveArgs {
     /// Move this block together in its current order. Mutually exclusive with `from`.
     #[serde(default)]
     pub cells: Option<Vec<CellRef>>,
-    /// 0-based destination, interpreted AFTER removing the moved cells; negative
-    /// counts from the end. Mutually exclusive with after_id and before_id.
-    #[serde(default)]
+    /// 0-based after removing the moved cells; negative from the end.
+    /// Integer or decimal string. Mutually exclusive with the anchors.
+    #[serde(default, deserialize_with = "deserialize_opt_signed_index")]
+    #[schemars(with = "Option<SignedIndexSchema>")]
     pub to: Option<isize>,
     /// Insert after this cell (resolved before the move). Mutually exclusive
     /// with `to` and `before_id`.

@@ -90,8 +90,45 @@ fn descriptions_keep_the_canonical_examples_and_rules() {
     let index_schema =
         serde_json::to_string(&insert_schema["inputSchema"]["properties"]["index"]).must();
     assert!(
-        index_schema.contains("integer") && !index_schema.contains("string"),
-        "cell_insert index must be an integer: {index_schema}"
+        index_schema.contains("integer")
+            && index_schema.contains("string")
+            && index_schema.contains("^[0-9]+$"),
+        "cell_insert index must advertise an integer or a decimal string: {index_schema}"
+    );
+    // The move destination and the read window use the same rule; `to` is
+    // signed, so its string pattern admits a leading minus.
+    let move_schema = tools["tools"]
+        .as_array()
+        .must()
+        .iter()
+        .find(|tool| tool["name"] == "cell_move")
+        .must();
+    let to_schema = serde_json::to_string(&move_schema["inputSchema"]["properties"]["to"]).must();
+    assert!(
+        to_schema.contains("integer")
+            && to_schema.contains("string")
+            && to_schema.contains("^-?[0-9]+$"),
+        "cell_move to must advertise an integer or a decimal string: {to_schema}"
+    );
+    let read_schema = tools["tools"]
+        .as_array()
+        .must()
+        .iter()
+        .find(|tool| tool["name"] == "notebook_read")
+        .must();
+    for field in ["start", "limit", "output_limit"] {
+        let field_schema =
+            serde_json::to_string(&read_schema["inputSchema"]["properties"][field]).must();
+        assert!(
+            field_schema.contains("integer")
+                && field_schema.contains("string")
+                && field_schema.contains("^[0-9]+$"),
+            "notebook_read {field} must advertise an integer or a decimal string: {field_schema}"
+        );
+    }
+    assert_eq!(
+        read_schema["inputSchema"]["additionalProperties"], false,
+        "notebook_read rejects fields it does not declare: {read_schema}"
     );
 
     // Cell type: markdown is raw text, computed values are code cells with an

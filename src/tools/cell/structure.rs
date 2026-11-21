@@ -20,7 +20,8 @@ impl Tpmcp {
     #[tool(
         title = "Insert Cell",
         description = "Insert one or more cells (code, markdown, raw) at a 0-based index; omit \
-                       index to append at the end. Insert creates a FRESH cell: a new id \
+                       index to append at the end. index accepts an integer or a decimal string. \
+                       Insert creates a FRESH cell: a new id \
                        (Jupyter 4.5+) and empty outputs and metadata. To move an existing cell \
                        and keep its identity, use cell_move; to copy content, read the source \
                        and insert it again (ids are never copied). Pass cells for a batch or \
@@ -264,7 +265,8 @@ impl Tpmcp {
                        execution_count, metadata and attachments move with it. Give to \
                        (0-based destination, interpreted AFTER removing the moved cells, so a \
                        downward move needs no off-by-one) or after_id/before_id (anchor resolved \
-                       before the move). cell_insert creates a fresh cell instead, and \
+                       before the move). to is an integer or a decimal string. \
+                       cell_insert creates a fresh cell instead, and \
                        cell_delete is permanent. Returns the affected final range and the new \
                        revision. Address by 0-based index, Jupyter id or marimo name; \"2\" falls back \
                        to an index. Example: {\"from\": 2, \"to\": 0}.",
@@ -312,9 +314,13 @@ impl Tpmcp {
                                 *to
                             };
                             if dest < 0 || dest as usize > post_len {
+                                let lowest = -(post_len as isize) - 1;
                                 return Err(Error::invalid_input(format!(
-                                    "destination index {to} out of bounds: the notebook has \
-                                     {post_len} cell(s) after moving {count} cell(s)"
+                                    "destination index {to} out of bounds: `to` is interpreted \
+                                     after removing {count} cell(s), so the notebook has \
+                                     {post_len} cell(s) and the valid destinations are \
+                                     0..={post_len} (or {lowest}..=-1 counting from the end; \
+                                     the notebook had {len} cell(s) before the move)"
                                 )));
                             }
                             dest as usize
