@@ -70,6 +70,7 @@ pub struct CellSetSourceArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CellInsertArgs {
     /// Path to the notebook file.
     pub path: PathBuf,
@@ -291,6 +292,7 @@ pub struct CellMoveArgs {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CellDuplicateArgs {
     /// Path to the notebook file.
     pub path: PathBuf,

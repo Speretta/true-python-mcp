@@ -19,7 +19,10 @@ use crate::error::Error;
 use crate::fs;
 use crate::render::{self, Format};
 use crate::server::Tpmcp;
-use crate::tools::{apply_edit, blocking, mutation_result, resolve_text_or_file, respond};
+use crate::tools::{
+    IndexSchema, apply_edit, blocking, deserialize_opt_index, mutation_result,
+    resolve_text_or_file, respond,
+};
 
 /// Maximum lines rendered in markdown when no explicit range is given.
 const MAX_RENDER_LINES: usize = 2000;
@@ -28,11 +31,13 @@ const MAX_RENDER_LINES: usize = 2000;
 pub struct PyReadArgs {
     /// Path to the text/Python file.
     pub path: PathBuf,
-    /// First line to return (1-based, inclusive).
-    #[serde(default)]
+    /// First line to return (1-based, inclusive). Integer or decimal string.
+    #[serde(default, deserialize_with = "deserialize_opt_index")]
+    #[schemars(with = "Option<IndexSchema>")]
     pub line_start: Option<usize>,
-    /// Last line to return (1-based, inclusive).
-    #[serde(default)]
+    /// Last line to return (1-based, inclusive). Integer or decimal string.
+    #[serde(default, deserialize_with = "deserialize_opt_index")]
+    #[schemars(with = "Option<IndexSchema>")]
     pub line_end: Option<usize>,
     /// Result format, "markdown" (default) or "json".
     #[serde(default)]

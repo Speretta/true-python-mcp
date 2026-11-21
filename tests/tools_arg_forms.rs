@@ -151,6 +151,17 @@ fn invalid_index_values_and_move_bounds_are_actionable() {
     assert!(err, "a float string must be refused");
     assert!(text.contains("decimal string"), "{text}");
 
+    // `parse::<usize>` accepts `+2`; the advertised pattern does not, so the
+    // deserializer must reject it too.
+    let (err, text, _) = server.call(
+        "cell_insert",
+        json!({"path": path, "index": "+2", "cell_type": "code", "source": "x\n",
+               "revision": revision}),
+    );
+    assert!(err, "a leading plus must be refused");
+    assert!(text.contains("decimal string"), "{text}");
+    assert!(text.contains("\"+2\""), "{text}");
+
     // Four cells, one moved: post-removal length 3, so the pre-removal `4`
     // is out of bounds. The error names both facts.
     let (err, text, _) = server.call(
@@ -206,6 +217,146 @@ fn create_rejects_misplaced_cell_fields() {
     assert!(err, "notebook_read has no query parameter");
     assert!(text.contains("unknown field"), "{text}");
     assert!(text.contains("query"), "{text}");
+}
+
+#[test]
+fn fallback_notes_match_the_tool_path() {
+    let dir = temp_dir("arg-fallback-note");
+    let path = dir.join("notes.md");
+    std::fs::write(&path, "# Title\nfind me\nother\n").must();
+    let mut server = Server::start(BIN, &[]);
+
+    // notebook_read rejects `query`, so its fallback note must not name it.
+    let (err, text, sc) = server.call("notebook_read", json!({"path": path, "format": "json"}));
+    assert!(!err, "{text}");
+    let note = sc["note"].as_str().must();
+    assert!(
+        !note.contains("query"),
+        "read note advertises query: {note}"
+    );
+    assert!(note.contains("page through lines"), "{note}");
+    let (err, text, _) = server.call("notebook_read", json!({"path": path}));
+    assert!(!err, "{text}");
+    assert!(
+        !text.contains("query"),
+        "read markdown advertises query: {text}"
+    );
+    assert!(!text.contains("query filters"), "{text}");
+
+    // notebook_search's fallback may describe its filter, never as a read
+    // parameter.
+    let (err, text, sc) = server.call(
+        "notebook_search",
+        json!({"path": path, "query": "find", "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    let note = sc["note"].as_str().must();
+    assert!(note.contains("matching lines"), "{note}");
+    assert!(!note.contains("query filters"), "{note}");
+}
+
+#[test]
+fn cell_insert_and_duplicate_reject_unknown_fields() {
+    let dir = temp_dir("arg-cell-strict");
+    let path = dir.join("nb.ipynb");
+    let mut server = Server::start(BIN, &[]);
+    let revision = create_four_cells(&mut server, &path);
+
+    for (field, value) in [("content", json!("x = 1\n")), ("sourcee", json!("x = 1\n"))] {
+        let mut args = json!({"path": path, "cell_type": "code", "revision": revision,
+                              "format": "json"});
+        args[field] = value;
+        let (err, text, _) = server.call("cell_insert", args);
+        assert!(err, "cell_insert must reject `{field}`");
+        assert!(text.contains("unknown field"), "{text}");
+        assert!(text.contains(field), "{text}");
+    }
+    let (err, text, sc) = server.call("notebook_read", json!({"path": path, "format": "json"}));
+    assert!(!err, "{text}");
+    assert_eq!(sc["cell_count"], 4, "refused inserts wrote nothing: {sc}");
+    let revision = sc["revision"].as_str().must().to_string();
+
+    // The documented single and batch forms still work.
+    let (err, text, sc) = server.call(
+        "cell_insert",
+        json!({"path": path, "cell_type": "code", "source": "single = 1\n",
+               "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["first_index"], 4, "{sc}");
+    let revision = sc["revision"].as_str().must().to_string();
+    let (err, text, sc) = server.call(
+        "cell_insert",
+        json!({"path": path, "cells": [
+            {"cell_type": "code", "source": "batch_a = 1\n"},
+            {"cell_type": "markdown", "source": "# Batch\n"}
+        ], "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["inserted"].as_array().must().len(), 2, "{sc}");
+
+    // cell_duplicate has the same class of silent field drop.
+    let revision = sc["revision"].as_str().must().to_string();
+    let (err, text, _) = server.call(
+        "cell_duplicate",
+        json!({"path": path, "cell": 0, "with_output": true, "revision": revision}),
+    );
+    assert!(err, "cell_duplicate must reject `with_output`");
+    assert!(text.contains("unknown field"), "{text}");
+    assert!(text.contains("with_output"), "{text}");
+
+    // The schema advertises the same strictness.
+    let tools = server.tools();
+    for name in ["cell_insert", "cell_duplicate"] {
+        let tool = tools["tools"]
+            .as_array()
+            .must()
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .must();
+        assert_eq!(
+            tool["inputSchema"]["additionalProperties"], false,
+            "{name} rejects fields it does not declare: {tool}"
+        );
+    }
+}
+
+#[test]
+fn file_tools_accept_quoted_line_ranges() {
+    let dir = temp_dir("arg-file-lines");
+    let path = dir.join("sample.py");
+    std::fs::write(&path, "one\ntwo\nthree\n").must();
+    let mut server = Server::start(BIN, &["--file-tools"]);
+
+    let (err, text, sc) = server.call(
+        "py_read",
+        json!({"path": path, "line_start": "2", "line_end": "2", "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["range"], json!([2, 2]), "{sc}");
+    assert_eq!(sc["content"], "two", "{sc}");
+
+    let (err, text, _) = server.call(
+        "py_read",
+        json!({"path": path, "line_start": "2", "line_end": "3"}),
+    );
+    assert!(!err, "{text}");
+    assert!(text.contains("two") && text.contains("three"), "{text}");
+
+    let tools = server.tools();
+    let py_read = tools["tools"]
+        .as_array()
+        .must()
+        .iter()
+        .find(|tool| tool["name"] == "py_read")
+        .must();
+    for field in ["line_start", "line_end"] {
+        let schema = serde_json::to_string(&py_read["inputSchema"]["properties"][field]).must();
+        assert!(
+            schema.contains("integer") && schema.contains("string") && schema.contains("^[0-9]+$"),
+            "py_read {field} advertises an integer or a decimal string: {schema}"
+        );
+    }
 }
 
 /// The schema advertises the same union the runtime accepts, so a validating

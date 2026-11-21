@@ -13,6 +13,21 @@ pub enum CellType {
     Raw,
 }
 
+/// Whether `text` is a plain unsigned decimal literal: non-empty ASCII digits
+/// only. `parse::<usize>` also accepts a leading `+`, which the advertised
+/// schema (`^[0-9]+$`) rejects; the deserializer and the schema must agree.
+fn is_unsigned_decimal(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Whether `text` is a plain signed decimal literal: an optional `-` followed
+/// by non-empty ASCII digits. A leading `+` is rejected, matching the
+/// advertised schema.
+fn is_signed_decimal(text: &str) -> bool {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 /// A JSON integer or a decimal string. Every index, line and limit argument
 /// accepts both shapes, because models routinely quote a number (`"2"`) and
 /// the old `Option<usize>` rejected it with `invalid type: string "2"`.
@@ -31,12 +46,18 @@ fn unsigned_index(value: &serde_json::Value) -> Result<usize, String> {
                      got the number {number}"
                 )
             }),
-        serde_json::Value::String(text) => text.parse::<usize>().map_err(|_| {
-            format!(
-                "expected a non-negative integer or a decimal string such as \"2\"; \
-                 got the string {text:?}"
-            )
-        }),
+        serde_json::Value::String(text) if is_unsigned_decimal(text) => {
+            text.parse::<usize>().map_err(|_| {
+                format!(
+                    "expected a non-negative integer or a decimal string such as \"2\"; \
+                     got the string {text:?}"
+                )
+            })
+        }
+        serde_json::Value::String(text) => Err(format!(
+            "expected a non-negative integer or a decimal string such as \"2\"; \
+             got the string {text:?}"
+        )),
         other => Err(format!(
             "expected a non-negative integer or a decimal string such as \"2\"; got {other}"
         )),
@@ -55,11 +76,17 @@ fn signed_index(value: &serde_json::Value) -> Result<isize, String> {
                      {number}"
                 )
             }),
-        serde_json::Value::String(text) => text.parse::<isize>().map_err(|_| {
-            format!(
-                "expected an integer or a decimal string such as \"-1\"; got the string {text:?}"
-            )
-        }),
+        serde_json::Value::String(text) if is_signed_decimal(text) => {
+            text.parse::<isize>().map_err(|_| {
+                format!(
+                    "expected an integer or a decimal string such as \"-1\"; got the string \
+                     {text:?}"
+                )
+            })
+        }
+        serde_json::Value::String(text) => Err(format!(
+            "expected an integer or a decimal string such as \"-1\"; got the string {text:?}"
+        )),
         other => Err(format!(
             "expected an integer or a decimal string such as \"-1\"; got {other}"
         )),
@@ -190,6 +217,25 @@ mod tests {
         // Absent and null both mean "not provided".
         assert_eq!(parse(json!({})).index, None);
         assert_eq!(parse(json!({"index": null})).index, None);
+    }
+
+    #[test]
+    fn plus_sign_is_rejected_like_the_schema() {
+        // `parse::<usize>()` accepts a leading `+`; the advertised pattern
+        // does not. Both a bare and a quoted plus are refused.
+        for value in [json!({"index": "+2"}), json!({"to": "+2"})] {
+            let error = serde_json::from_value::<IndexArgs>(value).must_err();
+            let message = error.to_string();
+            assert!(message.contains("decimal string"), "{message}");
+            assert!(message.contains("\"+2\""), "{message}");
+        }
+    }
+
+    #[test]
+    fn leading_zeros_and_signed_zero_stay_literal() {
+        let value = parse(json!({"index": "02", "to": "-0"}));
+        assert_eq!(value.index, Some(2));
+        assert_eq!(value.to, Some(0));
     }
 
     #[test]

@@ -109,22 +109,34 @@ impl ReadView<'_> {
 /// to refuse them outright, which left callers without file tools unable to
 /// see a rendered `.md` export or the raw JSON of a corrupt `.ipynb`. The
 /// text comes back as numbered lines under an explicit `fallback` marker —
-/// never as cells, never with validation. `notebook_search` shares it with
-/// `query` set, so searching a non-notebook searches its lines.
+/// never as cells, never with validation. `notebook_search` shares it to
+/// filter lines; `notebook_read` only pages them.
 ///
-/// In fallback mode `start`/`limit` page through lines (there are no cells)
-/// and `query` filters them with the same case-insensitive substring
-/// semantics as the cell search; the window is capped like `py_read`'s
-/// rendering.
+/// Why the fallback renders: `notebook_read` pages raw lines and rejects
+/// `query`; `notebook_search` filters them. The note must describe only the
+/// path that is actually running.
+pub(super) enum FallbackFilter<'a> {
+    Read,
+    Search(Option<&'a str>),
+}
+
+/// In fallback mode `start`/`limit` page through lines (there are no cells).
+/// `notebook_search` shares the renderer and filters the lines; `notebook_read`
+/// never does, so the note must not advertise a parameter the read tool
+/// rejects.
 pub(super) fn fallback(
     path: &Path,
     snapshot: &fs::Snapshot,
     reason: &str,
-    query: Option<&str>,
+    filter: FallbackFilter<'_>,
     start: Option<usize>,
     limit: Option<usize>,
     format: crate::render::Format,
 ) -> Result<CallToolResult, Error> {
+    let (query, search) = match filter {
+        FallbackFilter::Read => (None, false),
+        FallbackFilter::Search(query) => (query, true),
+    };
     if let Some(query) = query
         && query.trim().is_empty()
     {
@@ -149,10 +161,15 @@ pub(super) fn fallback(
     let truncated = end < matched.len();
     let first = shown.first().map_or(0, |(number, _)| *number);
     let last = shown.last().map_or(0, |(number, _)| *number);
-    let note = "raw text, not notebook cells: detail/with_outputs and diagnostics do not \
-                apply; start/limit page through lines and query filters them \
-                (case-insensitive substring)"
-        .to_string();
+    let note = if search {
+        "raw text, not notebook cells: detail/with_outputs and diagnostics do not apply; \
+         start/limit page through matching lines (case-insensitive substring; only_failed \
+         does not apply to raw text)"
+    } else {
+        "raw text, not notebook cells: detail/with_outputs and diagnostics do not apply; \
+         start/limit page through lines"
+    }
+    .to_string();
     Ok(respond(
         format,
         || {
