@@ -228,8 +228,8 @@ impl Tpmcp {
                        array (index, Jupyter id or marimo name), even for one; omit it only to \
                        clear outputs everywhere (name needs one target). At least one property. A rename \
                        changes only the def name (decorators, async and annotations stay; a \
-                       `def` with an inline body is refused). Jupyter has ids, not names. \
-                       Jupyter conversions disclose dropped outputs and the count; a \
+                       `def` with an inline body is refused). Jupyter conversions disclose \
+                       dropped outputs; a \
                        markdown/raw to code conversion that would drop attachments is refused \
                        unless drop_attachments=true. marimo converts code to markdown (wrapping \
                        the source in mo.md(...)) and back. Returns the new revision. \

@@ -173,11 +173,11 @@ impl Tpmcp {
 
     #[tool(
         title = "Create or Convert Notebook",
-        description = "Create a notebook file, or convert an existing one via from_path (.ipynb \
-                       to marimo .py, or either to markdown). The extension picks the format \
+        description = "Create a notebook, or convert one via from_path (.ipynb to marimo \
+                       .py, or either to markdown). The extension picks the format \
                        (.ipynb Jupyter nbformat 4.5, .py marimo, .md markdown export); \
-                       notebook_format overrides Jupyter/marimo. Fails if the file already \
-                       exists; use the cell tools to modify an existing notebook. A fresh \
+                       notebook_format overrides Jupyter/marimo. Fails if the file exists; \
+                       use the cell tools to modify an existing notebook. A fresh \
                        marimo file with no cells is flagged as broken; seed at least one cell. \
                        Conversions never drop content silently; unconvertible cells are kept \
                        and reported as per-cell warnings. With source_revision and from_path, a \

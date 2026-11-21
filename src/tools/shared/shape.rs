@@ -121,6 +121,24 @@ where
         .map_err(D::Error::custom)
 }
 
+/// Deserializer for an optional array/object field where an explicit JSON
+/// `null` is a second spelling of "absent". Used only by `cell_update.metadata`:
+/// omitting the field and passing null both leave metadata unchanged, matching
+/// the schema's `default: null`. The other optional fields keep the stricter
+/// rule so an explicit null cannot silently widen a cell selection.
+pub(crate) fn deserialize_opt_json_or_string_null_as_none<'de, D, T>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: JsonShape,
+{
+    match Value::deserialize(deserializer)? {
+        Value::Null => Ok(None),
+        value => decode::<T>(value).map(Some).map_err(D::Error::custom),
+    }
+}
+
 /// The advertised schema for `Vec<T>` when the field also accepts a string
 /// containing the array: `type: ["array", "string"]` plus the item schema.
 /// The string form is one JSON text; the item schema still describes the
@@ -145,14 +163,14 @@ impl<T: schemars::JsonSchema> schemars::JsonSchema for JsonArraySchema<T> {
     }
 }
 
-/// The advertised schema for an object-or-string field, used by
-/// `cell_update.metadata`. `additionalProperties: true` matches the runtime
-/// `Map<String, Value>`.
-pub(crate) struct JsonObjectSchema;
+/// The advertised schema for an object-or-string-or-null field, used by
+/// `cell_update.metadata`: explicit null means "leave metadata unchanged",
+/// matching `default: null` and the shared deserializer.
+pub(crate) struct JsonNullableObjectSchema;
 
-impl schemars::JsonSchema for JsonObjectSchema {
+impl schemars::JsonSchema for JsonNullableObjectSchema {
     fn schema_name() -> std::borrow::Cow<'static, str> {
-        "JsonObject".into()
+        "JsonNullableObject".into()
     }
 
     fn inline_schema() -> bool {
@@ -161,7 +179,7 @@ impl schemars::JsonSchema for JsonObjectSchema {
 
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
         schemars::json_schema!({
-            "type": ["object", "string"],
+            "type": ["object", "string", "null"],
             "additionalProperties": true
         })
     }
@@ -263,6 +281,50 @@ mod tests {
             );
             assert!(message.contains("example: [\"a\"]"), "{message}");
         }
+    }
+
+    #[derive(Debug, Deserialize)]
+    struct NullableMapArgs {
+        #[serde(
+            default,
+            deserialize_with = "deserialize_opt_json_or_string_null_as_none"
+        )]
+        metadata: Option<Map<String, Value>>,
+    }
+
+    #[test]
+    fn null_is_absent_only_when_the_field_opts_in() {
+        let explicit: NullableMapArgs =
+            serde_json::from_value(serde_json::json!({"metadata": null})).must();
+        assert!(explicit.metadata.is_none());
+        let absent: NullableMapArgs = serde_json::from_value(serde_json::json!({})).must();
+        assert!(absent.metadata.is_none());
+        let object: NullableMapArgs =
+            serde_json::from_value(serde_json::json!({"metadata": {"tags": ["a"]}})).must();
+        assert_eq!(object.metadata.must()["tags"], serde_json::json!(["a"]));
+        let string: NullableMapArgs =
+            serde_json::from_value(serde_json::json!({"metadata": "{\"tags\": [\"a\"]}"})).must();
+        assert_eq!(string.metadata.must()["tags"], serde_json::json!(["a"]));
+        for value in [
+            serde_json::json!({"metadata": "null"}),
+            serde_json::json!({"metadata": "[]"}),
+            serde_json::json!({"metadata": []}),
+            serde_json::json!({"metadata": 1.5}),
+            serde_json::json!({"metadata": true}),
+            serde_json::json!({"metadata": "{bad"}),
+        ] {
+            let error = serde_json::from_value::<NullableMapArgs>(value).must_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("`metadata` must be a JSON object"),
+                "{error}"
+            );
+        }
+        // The strict rule still refuses null where the field did not opt in.
+        let error =
+            serde_json::from_value::<MapArgs>(serde_json::json!({"metadata": null})).must_err();
+        assert!(error.to_string().contains("got null"), "{error}");
     }
 
     #[test]

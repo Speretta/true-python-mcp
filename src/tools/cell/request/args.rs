@@ -12,8 +12,9 @@ use super::resolve::CellRef;
 use crate::render::Format;
 use crate::tools::notebook::NewCell;
 use crate::tools::{
-    CellType, IndexSchema, JsonArraySchema, JsonObjectSchema, SignedIndexSchema, deserialize_index,
-    deserialize_json_or_string, deserialize_opt_index, deserialize_opt_json_or_string,
+    CellType, IndexSchema, JsonArraySchema, JsonNullableObjectSchema, SignedIndexSchema,
+    deserialize_index, deserialize_json_or_string, deserialize_opt_index,
+    deserialize_opt_json_or_string, deserialize_opt_json_or_string_null_as_none,
     deserialize_opt_signed_index, excerpt,
 };
 
@@ -388,9 +389,13 @@ pub struct CellUpdateArgs {
     /// New cell type for the targeted cells.
     #[serde(default)]
     pub cell_type: Option<CellType>,
-    /// Complete new metadata object; the previous value is returned. Jupyter only.
-    #[serde(default, deserialize_with = "deserialize_opt_json_or_string")]
-    #[schemars(with = "JsonObjectSchema")]
+    /// Complete new metadata object; the previous value is returned. Omit the
+    /// field or pass null to leave metadata unchanged. Jupyter only.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_opt_json_or_string_null_as_none"
+    )]
+    #[schemars(with = "JsonNullableObjectSchema")]
     pub metadata: Option<Map<String, Value>>,
     /// Clear the outputs of the targeted cells. Jupyter only.
     #[serde(default)]

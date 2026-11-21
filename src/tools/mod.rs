@@ -24,7 +24,8 @@ pub use shared::{
     resolve_text_or_file, respond, with_notebook,
 };
 pub(crate) use shared::{
-    IndexSchema, JsonArraySchema, JsonObjectSchema, JsonShape, SignedIndexSchema,
+    IndexSchema, JsonArraySchema, JsonNullableObjectSchema, JsonShape, SignedIndexSchema,
     deserialize_index, deserialize_json_or_string, deserialize_opt_index,
-    deserialize_opt_json_or_string, deserialize_opt_signed_index, excerpt,
+    deserialize_opt_json_or_string, deserialize_opt_json_or_string_null_as_none,
+    deserialize_opt_signed_index, excerpt,
 };
