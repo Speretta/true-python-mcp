@@ -178,11 +178,10 @@ impl Tpmcp {
                        (.ipynb Jupyter nbformat 4.5, .py marimo, .md markdown export); \
                        notebook_format overrides Jupyter/marimo. Fails if the file already \
                        exists; use the cell tools to modify an existing notebook. A fresh \
-                       marimo file with no cells is flagged as broken until a cell is added; \
-                       seed at least one cell. Conversions never drop content silently: cells \
-                       that cannot convert exactly are kept \
-                       and reported as per-cell warnings. With source_revision and from_path a \
-                       same-format notebook is relocated byte-for-byte: the target must equal \
+                       marimo file with no cells is flagged as broken; seed at least one cell. \
+                       Conversions never drop content silently; unconvertible cells are kept \
+                       and reported as per-cell warnings. With source_revision and from_path, a \
+                       same-format notebook moves byte-for-byte: the target must equal \
                        the source revision, and only then is the source deleted; a \
                        different-format conversion keeps the source. Example: \
                        {\"path\": \"app.py\", \"cells\": [{\"cell_type\": \"code\", \"source\": \

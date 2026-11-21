@@ -21,8 +21,8 @@ impl Tpmcp {
         title = "Insert Cell",
         description = "Insert one or more cells (code, markdown, raw) at a 0-based index; omit \
                        index to append at the end. index accepts an integer or a decimal string. \
-                       Insert creates a FRESH cell: a new id \
-                       (Jupyter 4.5+) and empty outputs and metadata. To move an existing cell \
+                       Insert creates a FRESH cell with a new id \
+                       (Jupyter 4.5+) and empty outputs/metadata. To move an existing cell \
                        and keep its identity, use cell_move; to copy content, read the source \
                        and insert it again (ids are never copied). Pass cells for a batch or \
                        cell_type with source for one; source may be empty, and source_file \

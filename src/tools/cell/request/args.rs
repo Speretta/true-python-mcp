@@ -12,8 +12,9 @@ use super::resolve::CellRef;
 use crate::render::Format;
 use crate::tools::notebook::NewCell;
 use crate::tools::{
-    CellType, IndexSchema, SignedIndexSchema, deserialize_index, deserialize_opt_index,
-    deserialize_opt_signed_index,
+    CellType, IndexSchema, JsonArraySchema, JsonObjectSchema, SignedIndexSchema, deserialize_index,
+    deserialize_json_or_string, deserialize_opt_index, deserialize_opt_json_or_string,
+    deserialize_opt_signed_index, excerpt,
 };
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -79,7 +80,8 @@ pub struct CellInsertArgs {
     #[schemars(with = "Option<IndexSchema>")]
     pub index: Option<usize>,
     /// Cells to insert, in order. Mutually exclusive with the single-cell form.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_json_or_string")]
+    #[schemars(with = "JsonArraySchema<NewCell>")]
     pub cells: Option<Vec<NewCell>>,
     /// Type of the new cell. Mutually exclusive with cells.
     #[serde(default)]
@@ -103,6 +105,8 @@ pub struct CellDeleteArgs {
     pub path: PathBuf,
     /// Cells to delete. All references resolve against the notebook before
     /// the call; listing the same cell twice is an error.
+    #[serde(deserialize_with = "deserialize_json_or_string")]
+    #[schemars(with = "JsonArraySchema<CellRef>")]
     pub cells: Vec<CellRef>,
     /// Current revision (from a read or the last mutation).
     pub revision: String,
@@ -158,7 +162,9 @@ impl DeletedCell {
 pub struct CellRestoreArgs {
     /// Path to the notebook file.
     pub path: PathBuf,
-    /// One entry of the `deleted` array from cell_delete, unchanged.
+    /// One deleted entry, a JSON string containing it, or the
+    /// `{"deleted":[entry]}` envelope.
+    #[schemars(with = "RestorePayloadSchema")]
     pub cell: DeletedCell,
     /// 0-based insertion index; default the recorded index, clamped. Integer
     /// or decimal string.
@@ -201,16 +207,21 @@ impl<'de> Deserialize<'de> for CellRestoreArgs {
         D: serde::Deserializer<'de>,
     {
         let raw = CellRestoreArgsRaw::deserialize(deserializer)?;
-        // Collect the unexpected names before the payload is consumed: the
-        // error message names every one, and serde's own message stops at the
-        // first.
-        let unexpected = unexpected_payload_fields(&raw.cell);
-        let (cell, payload_error) = match serde_json::from_value::<DeletedCell>(raw.cell) {
-            Ok(cell) => (cell, None),
-            Err(error) => (
-                DeletedCell::rejected(),
-                Some(cell_payload_error(&unexpected, &error)),
-            ),
+        let (cell, payload_error) = match normalize_restore_payload(raw.cell) {
+            Ok(value) => {
+                // Collect the unexpected names before the payload is consumed:
+                // the error message names every one, and serde's own message
+                // stops at the first.
+                let unexpected = unexpected_payload_fields(&value);
+                match serde_json::from_value::<DeletedCell>(value) {
+                    Ok(cell) => (cell, None),
+                    Err(error) => (
+                        DeletedCell::rejected(),
+                        Some(cell_payload_error(&unexpected, &error)),
+                    ),
+                }
+            }
+            Err(message) => (DeletedCell::rejected(), Some(message)),
         };
         Ok(Self {
             path: raw.path,
@@ -221,6 +232,61 @@ impl<'de> Deserialize<'de> for CellRestoreArgs {
             payload_error,
         })
     }
+}
+
+/// The shared recovery sentence for a refused restore payload: the exact
+/// accepted forms and one concrete corrected call.
+const RESTORE_FIX: &str = "Pass one entry of the `deleted` array from cell_delete \
+    (format=\"json\") as `cell`, a string containing that entry, or the \
+    {\"deleted\":[entry]} envelope cell_delete prints; include the entry's `extra` object. \
+    Example: {\"cell\": {\"index\": 2, \"cell_type\": \"code\", \"source\": \"x = 1\\n\", \
+    \"extra\": {}}}. Nothing was written";
+
+/// Decode the one extra accepted envelope/serialization form, then hand the
+/// plain entry to the strict `DeletedCell` validation. A decoded value of the
+/// wrong type is refused here with the accepted forms and a concrete example;
+/// it is never coerced.
+fn normalize_restore_payload(raw: Value) -> Result<Value, String> {
+    let value = match raw {
+        Value::String(text) => serde_json::from_str::<Value>(&text).map_err(|error| {
+            format!(
+                "the `cell` payload is a JSON string but not valid JSON ({error}). {RESTORE_FIX}"
+            )
+        })?,
+        value => value,
+    };
+    if !value.is_object() {
+        return Err(format!(
+            "the `cell` payload decoded to {}, not a cell_delete entry object. {RESTORE_FIX}",
+            excerpt(&value)
+        ));
+    }
+    if let Value::Object(map) = &value
+        && map.contains_key("deleted")
+    {
+        if map.len() != 1 {
+            return Err(format!(
+                "the `cell` payload has `deleted` plus other field(s), so it is not the \
+                 cell_delete envelope. {RESTORE_FIX}"
+            ));
+        }
+        let Value::Array(entries) = &map["deleted"] else {
+            return Err(format!(
+                "the `cell` payload's `deleted` is {}, not an array with exactly one entry. \
+                 {RESTORE_FIX}",
+                excerpt(&map["deleted"])
+            ));
+        };
+        if entries.len() != 1 {
+            return Err(format!(
+                "the `cell` payload's `deleted` has {} entries; pass exactly one, or pass one \
+                 entry itself. {RESTORE_FIX}",
+                entries.len()
+            ));
+        }
+        return Ok(entries[0].clone());
+    }
+    Ok(value)
 }
 
 /// The top-level field names of a `cell` object that a `cell_delete` entry
@@ -242,9 +308,7 @@ fn unexpected_payload_fields(value: &Value) -> Vec<String> {
 /// names every one (serde's own message stops at the first) and points at the
 /// tool that produces the right payload.
 fn cell_payload_error(unexpected: &[String], error: &serde_json::Error) -> String {
-    let fix = "Pass one entry of the `deleted` array returned by cell_delete with \
-               format=\"json\" (or its fenced payload block) as `cell`, unchanged and \
-               including its `extra` object; nothing was written";
+    let fix = RESTORE_FIX;
     if unexpected.is_empty() {
         return format!("the `cell` payload is not a cell_delete entry ({error}). {fix}");
     }
@@ -269,7 +333,8 @@ pub struct CellMoveArgs {
     #[serde(default)]
     pub from: Option<CellRef>,
     /// Move this block together in its current order. Mutually exclusive with `from`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_json_or_string")]
+    #[schemars(with = "JsonArraySchema<CellRef>")]
     pub cells: Option<Vec<CellRef>>,
     /// 0-based after removing the moved cells; negative from the end.
     /// Integer or decimal string. Mutually exclusive with the anchors.
@@ -317,13 +382,15 @@ pub struct CellUpdateArgs {
     /// Path to the notebook file.
     pub path: PathBuf,
     /// Which cells to update. Omit to target every code cell.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_json_or_string")]
+    #[schemars(with = "JsonArraySchema<CellRef>")]
     pub cells: Option<Vec<CellRef>>,
     /// New cell type for the targeted cells.
     #[serde(default)]
     pub cell_type: Option<CellType>,
     /// Complete new metadata object; the previous value is returned. Jupyter only.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_json_or_string")]
+    #[schemars(with = "JsonObjectSchema")]
     pub metadata: Option<Map<String, Value>>,
     /// Clear the outputs of the targeted cells. Jupyter only.
     #[serde(default)]
@@ -341,4 +408,43 @@ pub struct CellUpdateArgs {
     /// "markdown" (default) or "json".
     #[serde(default)]
     pub format: Format,
+}
+
+/// The advertised `cell` schema: a strict deleted-cell entry, a JSON string
+/// containing either accepted object, or the `{"deleted":[entry]}` envelope.
+/// The DeletedCell definition stays strict (`additionalProperties: false`), so
+/// a notebook_read cell object is still advertised as invalid.
+pub(crate) struct RestorePayloadSchema;
+
+impl schemars::JsonSchema for RestorePayloadSchema {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "RestorePayload".into()
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let entry = generator.subschema_for::<DeletedCell>();
+        schemars::json_schema!({
+            "anyOf": [
+                entry.clone(),
+                {"type": "string"},
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["deleted"],
+                    "properties": {
+                        "deleted": {
+                            "type": "array",
+                            "items": entry,
+                            "minItems": 1,
+                            "maxItems": 1
+                        }
+                    }
+                }
+            ]
+        })
+    }
 }

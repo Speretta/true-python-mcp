@@ -15,6 +15,7 @@ use serde::Deserialize;
 
 use crate::error::Error;
 use crate::notebook::Cell;
+use crate::tools::{JsonShape, excerpt};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
@@ -97,6 +98,51 @@ pub(crate) fn resolve_index(cells: &[Cell], reference: &CellRef) -> Result<usize
                 }
             }
         }
+    }
+}
+
+/// The `cells` field accepts a JSON array of references or a string
+/// containing that array. Element shapes are validated here so a float, a
+/// boolean or a null gets the accepted form instead of serde's opaque
+/// untagged-enum message.
+impl JsonShape for Vec<CellRef> {
+    const FIELD: &'static str = "cells";
+    const EXPECTED: &'static str = "a JSON array of cell references (a 0-based integer \
+        index, a Jupyter id, or a marimo name; a negative integer counts from the end)";
+    const EXAMPLE: &'static str = "[2] or [\"d07cd600\"]";
+
+    fn parse(value: serde_json::Value) -> Result<Self, String> {
+        let serde_json::Value::Array(items) = value else {
+            return Err(format!(
+                "got {}, which is not a JSON array",
+                excerpt(&value)
+            ));
+        };
+        let mut references = Vec::with_capacity(items.len());
+        for (position, item) in items.into_iter().enumerate() {
+            let acceptable = match &item {
+                serde_json::Value::Number(number) => number.as_i64().is_some(),
+                serde_json::Value::String(_) => true,
+                _ => false,
+            };
+            if !acceptable {
+                return Err(format!(
+                    "array item {position} is {}, but each item must be a 0-based integer \
+                     index, a Jupyter id, or a marimo name",
+                    excerpt(&item)
+                ));
+            }
+            match serde_json::from_value::<CellRef>(item) {
+                Ok(reference) => references.push(reference),
+                Err(error) => {
+                    return Err(format!(
+                        "array item {position} is not a cell reference ({error}); use a \
+                         0-based integer index, a Jupyter id, or a marimo name"
+                    ));
+                }
+            }
+        }
+        Ok(references)
     }
 }
 

@@ -241,7 +241,11 @@ fn cell_restore_payload_schema_is_strict() {
         .find(|tool| tool["name"] == "cell_restore")
         .must();
     let cell = &restore["inputSchema"]["properties"]["cell"];
-    let reference = cell["$ref"].as_str().must();
+    let alternatives = cell["anyOf"].as_array().must();
+    let reference = alternatives
+        .iter()
+        .find_map(|schema| schema["$ref"].as_str())
+        .must();
     let definition = reference.rsplit('/').next().must();
     let schema = &restore["inputSchema"]["$defs"][definition];
     assert_eq!(schema["additionalProperties"], false, "{schema}");

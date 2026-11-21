@@ -25,18 +25,16 @@ impl Tpmcp {
     #[tool(
         title = "Restore Deleted Cell",
         description = "Restore a cell deleted by cell_delete: pass exactly one deleted-array entry \
-                       unchanged. Restoring a cell already present is a no-op (nothing written); an \
+                       unchanged. Restoring an already-present cell is a no-op (nothing written); an \
                        id taken by another cell reports taken_id and no-ops when an identical cell \
                        exists, else inserts a copy under a fresh id; a payload without extra restores \
                        empty outputs/metadata. Jupyter keeps source, metadata, outputs, \
-                       execution_count and attachments, and reuses the deleted id when free. marimo \
+                       execution_count and attachments; a free id is reused. marimo \
                        rebuilds an app code or markdown cell under its name: identical content is \
-                       the same no-op, otherwise the name is refused, as is a block cell. Where no \
-                       id can match (nbformat < 4.5, id-less payload, anonymous marimo) a retried \
-                       restore duplicates; the answer warns. Inserts at index (0-based; default the \
-                       recorded one, clamped). Returns the new \
-                       revision. The only tool that \
-                       restores stored outputs. Example: {\"cell\": <one deleted entry>, \"index\": 2}.",
+                       the same no-op, otherwise the name is refused, as is a block cell. A \
+                       retried restore duplicates when no id matches; it warns. Inserts \
+                       at index (0-based; default recorded, clamped). Returns the new \
+                       revision. Example: {\"cell\": <one deleted entry>, \"index\": 2}.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -234,7 +232,7 @@ impl Tpmcp {
                        Jupyter conversions disclose dropped outputs and the count; a \
                        markdown/raw to code conversion that would drop attachments is refused \
                        unless drop_attachments=true. marimo converts code to markdown (wrapping \
-                       the source in mo.md(...)) and back. Returns the new revision. Address by \
+                       the source in mo.md(...)) and back. Returns the new revision. \
                        0-based index, Jupyter id or marimo name; \"2\" falls back to an index. \
                        Example: {\"cells\": [2], \"clear_outputs\": true}.",
         annotations(

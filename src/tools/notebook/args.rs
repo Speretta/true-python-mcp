@@ -8,7 +8,10 @@ use serde::Deserialize;
 
 use crate::notebook::Format as NotebookFormat;
 use crate::render::{Detail, Format, WithOutputs};
-use crate::tools::{CellType, IndexSchema, deserialize_opt_index};
+use crate::tools::{
+    CellType, IndexSchema, JsonArraySchema, JsonShape, deserialize_opt_index,
+    deserialize_opt_json_or_string, excerpt,
+};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -118,7 +121,8 @@ pub struct NotebookCreateArgs {
     pub path: PathBuf,
     /// Initial cells for a fresh notebook: an array of objects, each
     /// `{"cell_type": ..., "source": ...}`. Mutually exclusive with from_path.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_json_or_string")]
+    #[schemars(with = "JsonArraySchema<NewCell>")]
     pub cells: Option<Vec<NewCell>>,
     /// Existing notebook to convert (.ipynb to marimo .py or .md, marimo .py to
     /// .ipynb or .md). Mutually exclusive with cells.
@@ -141,4 +145,43 @@ pub struct NotebookCreateArgs {
     /// "markdown" (default) or "json".
     #[serde(default)]
     pub format: Format,
+}
+
+/// `cells` accepts a JSON array of cell objects or a string containing that
+/// array. A wrong element shape gets the accepted object form instead of
+/// serde's untagged/`Vec` message.
+impl JsonShape for Vec<NewCell> {
+    const FIELD: &'static str = "cells";
+    const EXPECTED: &'static str = "a JSON array of cell objects like {\"cell_type\": \
+        \"code\", \"source\": \"x = 1\\n\"}";
+    const EXAMPLE: &'static str = "[{\"cell_type\": \"code\", \"source\": \"x = 1\\n\"}]";
+
+    fn parse(value: serde_json::Value) -> Result<Self, String> {
+        let serde_json::Value::Array(items) = value else {
+            return Err(format!(
+                "got {}, which is not a JSON array",
+                excerpt(&value)
+            ));
+        };
+        let mut cells = Vec::with_capacity(items.len());
+        for (position, item) in items.into_iter().enumerate() {
+            if !matches!(item, serde_json::Value::Object(_)) {
+                return Err(format!(
+                    "array item {position} is {}, but each item must be an object with \
+                     cell_type and source",
+                    excerpt(&item)
+                ));
+            }
+            match serde_json::from_value::<NewCell>(item) {
+                Ok(cell) => cells.push(cell),
+                Err(error) => {
+                    return Err(format!(
+                        "array item {position} is not a cell object ({error}); use \
+                         {{\"cell_type\": \"code\", \"source\": \"x = 1\\n\"}}"
+                    ));
+                }
+            }
+        }
+        Ok(cells)
+    }
 }

@@ -4,6 +4,7 @@
 mod args;
 mod edit;
 mod io;
+mod shape;
 
 pub use args::CellType;
 pub(crate) use args::{
@@ -18,4 +19,8 @@ pub(crate) use io::with_notebook_if_changed;
 pub use io::{
     blocking, check_cell_index, mutation_result, read_notebook, resolve_text_or_file, respond,
     with_notebook,
+};
+pub(crate) use shape::{
+    JsonArraySchema, JsonObjectSchema, JsonShape, deserialize_json_or_string,
+    deserialize_opt_json_or_string, excerpt,
 };

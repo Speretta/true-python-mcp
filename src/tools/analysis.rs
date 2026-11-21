@@ -21,7 +21,7 @@ use crate::ruff::{self, FormatWrite, SafeFixes};
 use crate::server::Tpmcp;
 use crate::tools::blocking;
 use crate::tools::cell::CellRef;
-use crate::tools::{read_notebook, respond};
+use crate::tools::{JsonArraySchema, deserialize_opt_json_or_string, read_notebook, respond};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct RuffCheckArgs {
@@ -52,7 +52,8 @@ pub struct RuffFormatArgs {
     /// Format only these Jupyter cells (0-based index or Jupyter id). Only code
     /// cells are formatted; a selected markdown/raw cell is skipped and
     /// reported. Not valid for .py files or marimo.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_json_or_string")]
+    #[schemars(with = "JsonArraySchema<CellRef>")]
     pub cells: Option<Vec<CellRef>>,
     /// "markdown" (default) or "json".
     #[serde(default)]
