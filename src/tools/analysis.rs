@@ -195,14 +195,14 @@ impl Tpmcp {
 
     #[tool(
         title = "Check Notebook",
-        description = "Validate a notebook without writing. Jupyter: nbformat schema subset \
-                       (cell types, ids, metadata, outputs, execution_count) plus git conflict \
-                       markers. marimo: reactive-graph semantics (multiple definitions, cycles, \
-                       setup-cell root, syntax errors), duplicate cell names, a markdown cell \
-                       referencing mo with no definition, and stale return/signature drift. \
-                       Returns findings with severity error/warning/info; no findings means the \
-                       notebook is clean. Use it after edits or merges before trusting a file, or \
-                       notebook_read diagnostics to get content and findings in one call.",
+        description = "Validate a notebook without writing. Jupyter: nbformat subset (cell \
+                       types, ids, metadata, outputs, execution_count) plus conflict markers. \
+                       marimo: graph semantics (multiple definitions, cycles, setup root, syntax \
+                       errors), duplicate names, undefined mo, and stale return/signature drift. \
+                       Returns error/warning/info findings; none means clean. A report-only style \
+                       section names each code cell ruff format would change and shows the exact \
+                       diff; nothing is written and the revision is unchanged. Use after edits \
+                       or merges.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -217,10 +217,19 @@ impl Tpmcp {
         blocking(move || {
             let (snapshot, notebook) = read_notebook(&args.path)?;
             let findings = notebook.check();
+            let style = style::StyleReport::check(&args.path, &notebook);
             let label = notebook.format_label();
             Ok(respond(
                 args.format,
-                || notebook_check_markdown(&args.path, &label, &snapshot.revision, &findings),
+                || {
+                    notebook_check_markdown(
+                        &args.path,
+                        &label,
+                        &snapshot.revision,
+                        &findings,
+                        &style,
+                    )
+                },
                 || {
                     json!({
                         "path": args.path.display().to_string(),
@@ -230,6 +239,7 @@ impl Tpmcp {
                         "warning_count": count(&findings, Severity::Warning),
                         "info_count": count(&findings, Severity::Info),
                         "findings": findings,
+                        "style": report::style_json(&style),
                     })
                 },
             ))
@@ -240,6 +250,7 @@ impl Tpmcp {
 
 mod cell_format;
 mod report;
+mod style;
 
 use report::count;
 

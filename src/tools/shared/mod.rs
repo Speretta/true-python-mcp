@@ -21,6 +21,6 @@ pub use io::{
     with_notebook,
 };
 pub(crate) use shape::{
-    JsonArraySchema, JsonNullableObjectSchema, JsonShape, deserialize_json_or_string,
-    deserialize_opt_json_or_string, deserialize_opt_json_or_string_null_as_none, excerpt,
+    JsonArraySchema, JsonNullableObjectSchema, JsonShape, deserialize_opt_json_or_string,
+    deserialize_opt_json_or_string_null_as_none, excerpt,
 };

@@ -3,17 +3,16 @@
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
 use rmcp::{tool, tool_router};
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::error::Error;
 use crate::fs;
 use crate::notebook::Notebook;
-use crate::render::{self, Format};
 use crate::server::Tpmcp;
 use crate::tools::{blocking, mutation_result, with_notebook};
 
 use super::request::{resolve_index, resolve_indices};
-use super::{CellDeleteArgs, CellDuplicateArgs, CellInsertArgs, CellMoveArgs};
+use super::{CellDuplicateArgs, CellInsertArgs, CellMoveArgs};
 
 #[tool_router(router = cell_insert_router, vis = "pub")]
 impl Tpmcp {
@@ -144,113 +143,6 @@ impl Tpmcp {
                     value
                 },
             ))
-        })
-        .await
-    }
-
-    #[tool(
-        title = "Delete Cells",
-        description = "Delete one or more cells permanently. Every answer carries each deleted \
-                       cell's full restore payload (source plus id, metadata, outputs, \
-                       execution_count, attachments; marimo kind/name); markdown also embeds \
-                       it in a fenced JSON block; pass one entry to cell_restore. cell_insert \
-                       cannot write outputs or reuse the id, and cell_move moves without \
-                       deleting. References resolve against the pre-call notebook; cells are \
-                       removed together, later cells shift down, and a duplicate reference is \
-                       an error. Returns the new revision. Address by 0-based index, Jupyter id \
-                       or marimo name; \"2\" falls back to an index. Example: {\"cells\": [2]}.",
-        annotations(
-            read_only_hint = false,
-            destructive_hint = true,
-            idempotent_hint = false,
-            open_world_hint = false
-        )
-    )]
-    async fn cell_delete(
-        &self,
-        Parameters(args): Parameters<CellDeleteArgs>,
-    ) -> Result<CallToolResult, Error> {
-        blocking(move || {
-            let ((deleted, rendered), new_revision) =
-                with_notebook(&args.path, &args.revision, |notebook| {
-                    if args.cells.is_empty() {
-                        return Err(Error::invalid_input("cells must not be empty"));
-                    }
-                    let indices = resolve_indices(notebook.cells(), &args.cells)?;
-                    let mut deleted = Vec::new();
-                    let mut rendered = Vec::new();
-                    for index in indices.into_iter().rev() {
-                        let cell = notebook.delete(index)?;
-                        // The restore payload: the exact source plus every
-                        // format extra (id, metadata, outputs, execution_count
-                        // for Jupyter; the marimo block fields). Without it a
-                        // delete plus insert loses the identity that the E2
-                        // runs were checking.
-                        let extra = Value::Object(
-                            cell.extra
-                                .iter()
-                                .map(|(key, value)| (key.clone(), value.clone()))
-                                .collect(),
-                        );
-                        let source = cell.source_text().to_string();
-                        let cell_type = cell.cell_type.clone();
-                        // The human view stays readable and brief: the
-                        // header names the cell, the source is truncated at
-                        // the brief limit, and the outputs are a summary.
-                        // The fenced payload above is the only complete
-                        // representation, so the source is never rendered
-                        // twice in full.
-                        let block = render::cell_markdown_for_delete(index, &cell);
-                        rendered.push(block);
-                        deleted.push(json!({
-                            "index": index,
-                            "cell_type": cell_type,
-                            "source": source,
-                            "extra": extra,
-                        }));
-                    }
-                    deleted.reverse();
-                    rendered.reverse();
-                    Ok((deleted, rendered))
-                })?;
-            let count = deleted.len();
-            // One payload object for both formats: the JSON answer returns
-            // it, and the default markdown answer embeds the same bytes in
-            // one fenced block so a caller can restore without switching
-            // format. The fence is computed from the payload because a
-            // cell's source can itself contain a backtick fence.
-            let payload = json!({"deleted": deleted});
-            let summary = format!("deleted {count} cell(s) (0-based indexes)");
-            Ok(match args.format {
-                Format::Markdown => {
-                    let body = payload.to_string();
-                    let fence = render::code_fence(&body);
-                    // The payload comes first so a downstream cap that drops
-                    // the tail keeps the machine-readable part; the human
-                    // summary follows it.
-                    let extra = format!(
-                        "restore payloads (pass one `deleted` entry to cell_restore):\n\
-                         {fence}json\n{body}\n{fence}\n\n{}",
-                        rendered.join("\n\n").trim_end()
-                    );
-                    mutation_result(
-                        args.format,
-                        summary,
-                        &args.path,
-                        &new_revision,
-                        || Some(extra),
-                        || Value::Null,
-                    )
-                }
-                Format::Json => mutation_result(
-                    args.format,
-                    summary,
-                    &args.path,
-                    &new_revision,
-                    || None,
-                    || payload,
-                ),
-            })
         })
         .await
     }

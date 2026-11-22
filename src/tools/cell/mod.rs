@@ -13,6 +13,7 @@ use rmcp::handler::server::router::tool::ToolRouter;
 
 use crate::server::Tpmcp;
 
+mod delete;
 mod edit;
 mod request;
 mod restore;
@@ -29,6 +30,7 @@ impl Tpmcp {
     pub fn cell_router() -> ToolRouter<Self> {
         Tpmcp::cell_edit_router()
             + Tpmcp::cell_insert_router()
+            + Tpmcp::cell_delete_router()
             + Tpmcp::cell_restore_router()
             + Tpmcp::cell_move_router()
             + Tpmcp::cell_update_router()

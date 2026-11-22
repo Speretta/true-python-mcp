@@ -96,7 +96,9 @@ fn decode<T: JsonShape>(value: Value) -> Result<T, String> {
 }
 
 /// Deserializer for a required array/object field: the expected JSON value or
-/// a string containing it.
+/// a string containing it. Only the unit tests here exercise the required
+/// form; live tools use the optional form below.
+#[cfg(test)]
 pub(crate) fn deserialize_json_or_string<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,

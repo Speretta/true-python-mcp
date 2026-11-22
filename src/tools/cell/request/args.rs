@@ -13,9 +13,8 @@ use crate::render::Format;
 use crate::tools::notebook::NewCell;
 use crate::tools::{
     CellType, IndexSchema, JsonArraySchema, JsonNullableObjectSchema, SignedIndexSchema,
-    deserialize_index, deserialize_json_or_string, deserialize_opt_index,
-    deserialize_opt_json_or_string, deserialize_opt_json_or_string_null_as_none,
-    deserialize_opt_signed_index, excerpt,
+    deserialize_index, deserialize_opt_index, deserialize_opt_json_or_string,
+    deserialize_opt_json_or_string_null_as_none, deserialize_opt_signed_index, excerpt,
 };
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -104,11 +103,17 @@ pub struct CellInsertArgs {
 pub struct CellDeleteArgs {
     /// Path to the notebook file.
     pub path: PathBuf,
-    /// Cells to delete. All references resolve against the notebook before
-    /// the call; listing the same cell twice is an error.
-    #[serde(deserialize_with = "deserialize_json_or_string")]
+    // The delete contract is carried by the tool description so the schema
+    // stays inside the advertised surface budget.
+    #[serde(default, deserialize_with = "deserialize_opt_json_or_string")]
     #[schemars(with = "JsonArraySchema<CellRef>")]
-    pub cells: Vec<CellRef>,
+    pub cells: Option<Vec<CellRef>>,
+    #[serde(default)]
+    pub source_contains: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub confirm: bool,
     /// Current revision (from a read or the last mutation).
     pub revision: String,
     /// "markdown" (default) or "json".
