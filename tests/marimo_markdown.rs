@@ -84,12 +84,16 @@ import sys, textwrap
 from pathlib import Path
 from marimo._ast.parse import parse_notebook
 from marimo._ast.compiler import compile_cell
-from marimo._ast.codegen import format_markdown
+from marimo._ast.codegen import construct_markdown_call, format_markdown
 
 path, new_markdown = sys.argv[1], sys.argv[2]
 src = Path(path).read_text()
 nb = parse_notebook(src, str(path))
 impl = compile_cell(nb.cells[0].code, "0")
+# marimo 0.26.0 reflows markdown from the cell's literal source, not the
+# evaluated `markdown` attribute; update both so the oracle serializes the
+# edited text.
+object.__setattr__(impl, "code", construct_markdown_call(new_markdown, '\"\"\"', "r"))
 object.__setattr__(impl, "markdown", new_markdown)
 body = format_markdown(impl)
 # Original decorator + signature lines of cell 0, then marimo's to_functiondef
@@ -128,7 +132,8 @@ fn set_type_converts_between_code_and_markdown() {
     assert!(serialized.contains("def _(mo):"));
 
     // code -> markdown: the source becomes the markdown content, wrapped in
-    // mo.md(r"""...""") with hide_code and a bare return.
+    // mo.md(r"""...""") with hide_code; marimo 0.26.0 strips the bare
+    // return from a markdown cell.
     let mut notebook = open(&src).must();
     notebook.set_source(2, "## Converted\n\nfrom code").must();
     notebook.set_type(2, "markdown").must();
@@ -139,9 +144,7 @@ fn set_type_converts_between_code_and_markdown() {
         "{serialized}"
     );
     assert!(
-        serialized.contains(
-            "    mo.md(r\"\"\"\n    ## Converted\n\n    from code\n    \"\"\")\n    return"
-        ),
+        serialized.contains("    mo.md(r\"\"\"\n    ## Converted\n\n    from code\n    \"\"\")"),
         "{serialized}"
     );
 

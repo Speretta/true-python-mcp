@@ -202,6 +202,14 @@ impl MarimoNotebook {
             }
             _ => meta.block.clone(),
         };
+        // The segment gap supplies the separator newlines. An edited block
+        // whose suffix is empty (marimo 0.26.0 strips the bare return) ends
+        // in the body's structural newline; trim it or the gap gains one
+        // blank line.
+        let mut block = block;
+        if block.ends_with('\n') {
+            block.pop();
+        }
         Cow::Owned(block)
     }
 

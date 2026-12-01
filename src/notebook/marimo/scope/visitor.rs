@@ -72,6 +72,16 @@ impl<'a> Analyzer<'a> {
                 for decorator in class.decorator_list.iter() {
                     self.visit_decorator(decorator);
                 }
+                // marimo binds PEP 695 type parameters in an annotation
+                // block that encloses the bases: `class D[T](Base[T])`
+                // references `Base`, not its own `T` (marimo 0.26.0).
+                let has_type_params = class.type_params.is_some();
+                if has_type_params {
+                    self.push(Kind::Annotation);
+                    if let Some(type_params) = &class.type_params {
+                        self.visit_type_params(type_params);
+                    }
+                }
                 for base in class.bases() {
                     self.visit_expr(base);
                 }
@@ -79,13 +89,13 @@ impl<'a> Analyzer<'a> {
                     self.visit_expr(&keyword.value);
                 }
                 self.push(Kind::Class);
-                if let Some(type_params) = &class.type_params {
-                    self.visit_type_params(type_params);
-                }
                 for inner in class.body.iter() {
                     self.visit_stmt(inner);
                 }
                 self.pop();
+                if has_type_params {
+                    self.pop();
+                }
                 self.define(name, DefKind::Class);
             }
             Stmt::Assign(assign) => {

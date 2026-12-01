@@ -32,7 +32,9 @@ impl MarimoNotebook {
                 header: format!("@app.cell(hide_code=True)\ndef {def_name}({params}):\n"),
                 indent,
                 indent_memory: None,
-                return_suffix: Some("    return".to_string()),
+                // marimo 0.26.0 strips the bare return from a markdown
+                // cell (no defs, no trailing newline in the call).
+                return_suffix: Some(String::new()),
                 md: Some(MdInfo {
                     tag: "r".to_string(),
                     comments: String::new(),

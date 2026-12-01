@@ -65,7 +65,11 @@ impl MarimoNotebook {
                         .return_suffix
                         .as_deref()
                         .is_some_and(|suffix| suffix.starts_with('\n'));
-                    return_statement(&meta.indent, &exported, blank_line)
+                    if exported.is_empty() && can_strip_bare_return(&source) {
+                        String::new()
+                    } else {
+                        return_statement(&meta.indent, &exported, blank_line)
+                    }
                 }
             };
             // A named app cell (`def foo():`) keeps its name through an edit
@@ -261,6 +265,26 @@ fn blank_before_return(source: &str) -> bool {
     };
     guarded_drop(parsed, source.len());
     needs_blank
+}
+
+/// marimo 0.26.0's `_can_strip_bare_return`: a generated bare `return` is
+/// omitted when the body is non-empty, has no explicit trailing newline, and
+/// is not a single function or class definition. An empty or whitespace-only
+/// body keeps `return` (a bodyless `def` would be an IndentationError), and
+/// the single-definition case stays for marimo's toplevel reclassification.
+fn can_strip_bare_return(source: &str) -> bool {
+    let Ok(parsed) = parse_module(source) else {
+        return false;
+    };
+    let body = &parsed.syntax().body;
+    // The cell body carries one structural trailing newline (the serializer's
+    // line framing); only a further blank line is the user's explicit `\n`.
+    let code = source.strip_suffix('\n').unwrap_or(source);
+    let strip = !body.is_empty()
+        && code.trim_end_matches([' ', '\t']) == code.trim_end_matches([' ', '\t', '\r', '\n'])
+        && !(body.len() == 1 && matches!(body[0], Stmt::FunctionDef(_) | Stmt::ClassDef(_)));
+    guarded_drop(parsed, source.len());
+    strip
 }
 
 /// marimo's `return` shape (`format_tuple_elements` with a naked empty and

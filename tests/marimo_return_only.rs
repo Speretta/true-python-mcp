@@ -126,7 +126,7 @@ fn read_shows_a_return_only_body_in_markdown_and_json() {
 /// return, leaving two returns (the second dead) and a stale value. The edit
 /// now keeps exactly one return, and the file compiles.
 #[test]
-fn set_source_writes_exactly_one_return_and_the_file_compiles() {
+fn set_source_rewrites_the_return_shape_and_the_file_compiles() {
     let path = write_fixture("marimo-return-only-set-source");
     let mut server = Server::start(BIN, &[]);
     let (_, _, sc) = server.call("notebook_read", json!({"path": path, "format": "json"}));
@@ -154,9 +154,9 @@ fn set_source_writes_exactly_one_return_and_the_file_compiles() {
     );
     assert_compiles("set-source-expression", &written);
 
-    // A caller who writes a plain body (no return) gets the canonical return
-    // instead of the stale expression: the file must not keep returning the
-    // old value.
+    // A caller who writes a plain body (no defs, no return) gets marimo
+    // 0.26.0's shape: the bare return is stripped, and the file must not keep
+    // returning the old value.
     let revision = sc["revision"].as_str().must().to_owned();
     let plain = "[row[\"total\"] for row in rows]";
     let (err, text, sc) = server.call(
@@ -172,9 +172,8 @@ fn set_source_writes_exactly_one_return_and_the_file_compiles() {
         vec![
             "def sales_table(rows):",
             "    [row[\"total\"] for row in rows]",
-            "    return",
         ],
-        "the old expression must not survive as a second return:\n{written}"
+        "marimo 0.26.0 strips the bare return; the old expression must not survive:\n{written}"
     );
     // One occurrence in this cell, one in the untouched real-body cell.
     assert_eq!(written.matches("row[\"total\"]").count(), 2, "{written}");

@@ -179,7 +179,9 @@ impl Notebook for MarimoNotebook {
                         tag: "r".to_string(),
                         comments: String::new(),
                     });
-                    meta.return_suffix = Some(format!("{}return", meta.indent));
+                    // marimo 0.26.0 strips the bare return from a markdown
+                    // cell (no defs, no trailing newline in the call).
+                    meta.return_suffix = Some(String::new());
                     meta.edited = true;
                     self.cells[index].cell_type = "markdown".to_string();
                 }
