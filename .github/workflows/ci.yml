@@ -46,12 +46,14 @@ jobs:
       # release that changes behavior turns CI red the same day: the
       # intended early warning, not noise. The ground-truth python stays
       # pinned at 3.12 so the runner image migration cannot float it.
-      # The ty oracle is pinned to the crate-matching binary, not latest: the
-      # PyPI ty decoupled from the ty_* crates and raced past 0.0.18.
+      # The ty oracle is pinned to the published CLI whose diagnostics match
+      # the 0.0.23 ty_* crates (0.0.115 at this refresh): PyPI `ty` decoupled
+      # from the crates, so the version numbers do not line up; the live
+      # parity suite validates the pin.
       - name: Install the ground-truth venv (nbformat + marimo + ty)
         run: |
           uv venv --python 3.12 /tmp/nbenv
-          uv pip install --python /tmp/nbenv/bin/python nbformat marimo ty==0.0.19
+          uv pip install --python /tmp/nbenv/bin/python nbformat marimo ty==0.0.115
       # Official nextest binary via curl; no third-party GitHub Actions
       # beyond checkout and cache (house rule).
       - name: Install cargo-nextest (pinned, checksum-verified)
@@ -132,7 +134,7 @@ jobs:
         shell: bash
         run: |
           uv venv --python 3.12 "$RUNNER_TEMP/nbenv"
-          uv pip install --python "$RUNNER_TEMP/nbenv/Scripts/python.exe" nbformat marimo ty==0.0.19
+          uv pip install --python "$RUNNER_TEMP/nbenv/Scripts/python.exe" nbformat marimo ty==0.0.115
       - name: Point the ground-truth env at the venv and a job-local lock dir
         shell: bash
         run: |

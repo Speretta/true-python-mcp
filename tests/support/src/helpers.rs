@@ -116,7 +116,7 @@ pub fn run_python(py: &str, script: &str, args: &[&str]) -> String {
 
 /// Default `ty` binary of the ground-truth venv (the real ty CLI), overridable
 /// with `TPMCP_GROUND_TRUTH_TY`. Recreate with:
-/// `uv pip install --python /tmp/opencode/nbenv/bin/python ty==0.0.18`
+/// `uv pip install --python /tmp/opencode/nbenv/bin/python ty==0.0.115`
 const DEFAULT_TY: &str = "/tmp/opencode/nbenv/bin/ty";
 
 /// The `ty` binary, or `None` after announcing the skip on stderr. With

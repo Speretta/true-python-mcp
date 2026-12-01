@@ -158,11 +158,12 @@ exactly this reason.
 3. Run the full suite with the ground-truth venv
    (`TPMCP_REQUIRE_GROUND_TRUTH=1`); `tests/analysis.rs` was captured
    against the real CLI, so install the matching one
-   (`uv tool install ruff==0.X.Y`) whenever you need to compare behavior
-   by hand. For `ty`, install the matching binary (`uv tool install
-   ty==0.0.19`) to re-verify by hand; the ty oracle is pinned to the
-   crate-matching 0.0.19, never latest (the PyPI `ty` decoupled from the
-   `ty_*` crates).
+   (`uv tool install ruff==0.17.6`) whenever you need to compare behavior
+   by hand. For `ty`, install the binary whose diagnostics match the
+   released `ty_*` crates (`uv tool install ty==0.0.115` at this refresh)
+   to re-verify by hand. The PyPI `ty` project decoupled from the `ty_*`
+   crates, so version numbers do not line up; the live parity suite, not
+   the number, validates the pin.
 4. Record the release binary size delta in the commit message; the fat-LTO
    x86_64 baseline is 17,711,816 bytes (measured 2026-10-18).
 
@@ -173,7 +174,7 @@ packages. They need a venv:
 
 ```sh
 uv venv /tmp/opencode/nbenv
-uv pip install --python /tmp/opencode/nbenv/bin/python nbformat marimo ty==0.0.19
+uv pip install --python /tmp/opencode/nbenv/bin/python nbformat marimo ty==0.0.115
 ```
 
 - Missing venv: those tests print a note and skip.
@@ -194,7 +195,7 @@ uv pip install --python /tmp/opencode/nbenv/bin/python nbformat marimo ty==0.0.1
 
 - `tests/data/*.ipynb`: hand-made Jupyter fixtures.
 - `tests/data/ty/`: hand-written, stdlib-only fixtures for the `ty` oracle
-  (codes+positions verified against `ty 0.0.19`, `--python-version 3.11`).
+  (codes+positions verified against `ty 0.0.115`, `--python-version 3.11`).
 - `tests/data/marimo/tutorials/`: files copied verbatim from the marimo
   project (Apache-2.0, see the `NOTICE` there). Do not edit them; add new
   files instead.
