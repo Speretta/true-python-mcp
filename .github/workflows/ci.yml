@@ -146,7 +146,10 @@ jobs:
         run: |
           curl -LsSf -o "$RUNNER_TEMP/nextest.tar.gz" https://get.nexte.st/0.9.148/windows-tar
           echo "bef17504bed9d4994cf860c122e84a90d613b92e6d89584fa9e28bd53ad42e15  $RUNNER_TEMP/nextest.tar.gz" | sha256sum -c -
-          tar zxf "$RUNNER_TEMP/nextest.tar.gz" -C "$HOME/.cargo/bin"
+          # GNU tar reads a drive-letter archive operand such as D:\... as a
+          # remote host; cd first and extract the relative name instead.
+          cd "$RUNNER_TEMP"
+          tar zxf nextest.tar.gz -C "$HOME/.cargo/bin"
       - name: Seed the property suite deterministically for the day
         shell: bash
         run: echo "PROPTEST_RNG_SEED=$(date -u +%Y%j)" >> "$GITHUB_ENV"
