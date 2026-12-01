@@ -35,7 +35,7 @@ fn cached_settings_still_read_fresh_bytes() {
 
 /// The ancestor walk: a nested file (`root/src/mod.py`) finds `root/.venv` and
 /// resolves its packages, so `import somepkg` no longer falls through to the
-/// system Python and reports `unresolved-import`. Before the walk, discovery
+/// system Python and reports `import-not-found`. Before the walk, discovery
 /// only checked `src_root/.venv` — one level — and this file missed it.
 #[test]
 fn nested_file_resolves_ancestor_venv() {
@@ -48,7 +48,7 @@ fn nested_file_resolves_ancestor_venv() {
 
     let diagnostics = ty::check_path(&path).must();
     assert!(
-        !codes(&diagnostics).iter().any(|c| c == "unresolved-import"),
+        !codes(&diagnostics).iter().any(|c| c == "import-not-found"),
         "the nested file must resolve the ancestor venv: {diagnostics:?}"
     );
     std::fs::remove_dir_all(&dir).must();
@@ -94,7 +94,7 @@ fn explicit_python_param_resolves_venv() {
     let snapshot = tpmcp::fs::read(&path).must();
     let diagnostics = ty::check_snapshot_with_python(&path, &snapshot, Some(venv.as_path())).must();
     assert!(
-        !codes(&diagnostics).iter().any(|c| c == "unresolved-import"),
+        !codes(&diagnostics).iter().any(|c| c == "import-not-found"),
         "the explicit python param must resolve the venv: {diagnostics:?}"
     );
     std::fs::remove_dir_all(&dir).must();

@@ -1,4 +1,4 @@
-//! The embedded checker pinned against the real `ty 0.0.19` binary (see
+//! The embedded checker pinned against the real `ty 0.0.115` binary (see
 //! tests/data/ty/, captured with `--output-format concise --python-version
 //! 3.11`), plus the file-level behavior around it: cell mapping, no-op
 //! writes and input guards.
@@ -33,8 +33,8 @@ fn entries(diagnostics: &[tpmcp::ruff::Diagnostic]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Ground truth (ty 0.0.19, --output-format concise --python-version 3.11):
-///   invalid-assignment 1:10, invalid-return-type 5:12, invalid-argument-type 12:8
+/// Ground truth (ty 0.0.115, --output-format concise --python-version 3.11):
+///   invalid-assignment 1:10, invalid-explicit-return 5:12, invalid-argument-type 12:8
 #[test]
 fn check_python_matches_ty_ground_truth() {
     let diagnostics = ty::check_path(Path::new("tests/data/ty/bad.py")).must();
@@ -47,7 +47,7 @@ fn check_python_matches_ty_ground_truth() {
         got,
         vec![
             ("invalid-assignment".to_string(), 1, 10),
-            ("invalid-return-type".to_string(), 5, 12),
+            ("invalid-explicit-return".to_string(), 5, 12),
             ("invalid-argument-type".to_string(), 12, 8),
         ]
     );
@@ -61,7 +61,7 @@ fn check_python_matches_ty_ground_truth() {
     assert!(assignment.message.contains("not assignable"));
 }
 
-/// Ground truth (ty 0.0.19): notebook cells are 1-based (cell=3); tpmcp
+/// Ground truth (ty 0.0.115): notebook cells are 1-based (cell=3); tpmcp
 /// reports them 0-based (2) to match the cell tools, with rows relative to
 /// the cell.
 #[test]
@@ -74,7 +74,7 @@ fn check_notebook_maps_cells_to_zero_based() {
     assert_eq!(row_col(diagnostic), (1, 8));
 }
 
-/// Ground truth (ty 0.0.19): a `%%bash` cell contributes no source to the
+/// Ground truth (ty 0.0.115): a `%%bash` cell contributes no source to the
 /// concatenation and is skipped; the sibling typed cell still reports.
 #[test]
 fn magic_cell_is_skipped_like_ruff() {
@@ -115,7 +115,7 @@ fn marimo_py_is_checked_as_plain_python() {
     std::fs::remove_dir_all(&dir).must();
 }
 
-/// Ground truth (ty 0.0.19): a `.pyi` with an undefined name in an annotation
+/// Ground truth (ty 0.0.115): a `.pyi` with an undefined name in an annotation
 /// reports unresolved-reference. (A `.pyi` "wrong" annotation is green — a
 /// stub's own annotations are trusted — so this is the stub error to pin.)
 #[test]
@@ -126,7 +126,7 @@ fn stub_pyi_is_checked() {
     assert_eq!(row_col(&diagnostics[0]), (1, 12));
 }
 
-/// Ground truth (ty 0.0.19): a stdlib-operator type error maps to
+/// Ground truth (ty 0.0.115): a stdlib-operator type error maps to
 /// unsupported-operator at the value span.
 #[test]
 fn stdlib_operator_mismatch_is_mapped() {
@@ -136,7 +136,7 @@ fn stdlib_operator_mismatch_is_mapped() {
     assert_eq!(row_col(&diagnostics[0]), (1, 10));
 }
 
-/// Ground truth (ty 0.0.19): a first-party import resolves across files — the
+/// Ground truth (ty 0.0.115): a first-party import resolves across files — the
 /// `add` signature lives in defs.py, so the `add(1, "two")` call in
 /// uses_defs.py is checked against it and reports invalid-argument-type. This
 /// pins that the embedded checker follows imports, not just the single file.
@@ -164,7 +164,7 @@ fn clean_and_untyped_files_are_empty() {
     }
 }
 
-/// Re-verify the embedded checker against the real `ty==0.0.19` binary: for
+/// Re-verify the embedded checker against the real `ty==0.0.115` binary: for
 /// every fixture the codes must match exactly. `--python-version 3.11` pins
 /// the CLI to `PythonVersion::default()` (PY311), which the CLI would infer
 /// from the environment instead. Skipped when the binary is absent;
@@ -180,7 +180,7 @@ fn check_matches_ty_ground_truth() {
             "bad.py",
             &[
                 "invalid-assignment",
-                "invalid-return-type",
+                "invalid-explicit-return",
                 "invalid-argument-type",
             ],
         ),
@@ -211,7 +211,7 @@ fn check_matches_ty_ground_truth() {
         let our_codes = codes(&ty::check_path(Path::new(&path)).must());
         assert_eq!(
             cli_codes, our_codes,
-            "{file}: codes diverge from ty==0.0.19"
+            "{file}: codes diverge from ty==0.0.115"
         );
         assert_eq!(our_codes, expected, "{file}: frozen counts drifted");
     }
@@ -231,24 +231,24 @@ fn rule_config_matches_ty_ground_truth() {
     // (config file name, config body, expected (severity, code) verdicts).
     type Verdicts = &'static [(&'static str, &'static str)];
     let cases: &[(&str, &str, Verdicts)] = &[
-        ("ty.toml", "[rules]\nunresolved-import = \"ignore\"\n", &[]),
+        ("ty.toml", "[rules]\nimport-not-found = \"ignore\"\n", &[]),
         (
             "ty.toml",
-            "[rules]\nunresolved-import = \"warn\"\n",
-            &[("warning", "unresolved-import")],
+            "[rules]\nimport-not-found = \"warn\"\n",
+            &[("warning", "import-not-found")],
         ),
         (
             "ty.toml",
-            "[rules]\nunresolved-import = \"error\"\n",
-            &[("error", "unresolved-import")],
+            "[rules]\nimport-not-found = \"error\"\n",
+            &[("error", "import-not-found")],
         ),
         (
             "pyproject.toml",
-            "[tool.ty.rules]\nunresolved-import = \"ignore\"\n",
+            "[tool.ty.rules]\nimport-not-found = \"ignore\"\n",
             &[],
         ),
         // A config with no overrides: the default verdict stands.
-        ("ty.toml", "[rules]\n", &[("error", "unresolved-import")]),
+        ("ty.toml", "[rules]\n", &[("error", "import-not-found")]),
     ];
     for (index, &(config_name, config_body, expected)) in cases.iter().enumerate() {
         let dir = temp_dir(&format!("ty-rules-{index}"));

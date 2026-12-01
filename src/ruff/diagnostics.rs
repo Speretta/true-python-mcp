@@ -9,7 +9,7 @@
 use std::path::Path;
 
 use ruff_db::diagnostic::{Diagnostic as RuffDiagnostic, DisplayDiagnosticConfig};
-use ruff_linter::message::{EmitterContext, render_diagnostics};
+use ruff_linter::message::{RenderContext, render_diagnostics};
 use ruff_linter::settings::types::OutputFormat;
 use ruff_notebook::NotebookIndex;
 use rustc_hash::FxHashMap;
@@ -61,14 +61,14 @@ pub(super) fn map_diagnostics(
         .map(|index| (path.to_string_lossy().into_owned(), index))
         .collect();
     let mut buffer = Vec::new();
-    let context = EmitterContext::new(&notebook_indexes);
+    let context = RenderContext::new(&notebook_indexes);
     let config = DisplayDiagnosticConfig::new("ruff")
         .color(false)
         .with_show_fix_status(true);
     render_diagnostics(
         &mut buffer,
         OutputFormat::Json,
-        config,
+        &config,
         &context,
         diagnostics,
     )

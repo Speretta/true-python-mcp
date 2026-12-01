@@ -213,7 +213,8 @@ fn map_diagnostic(
         severity: match diagnostic.severity() {
             Severity::Error | Severity::Fatal => "error",
             Severity::Warning => "warning",
-            Severity::Info => "info",
+            // Hint is the lowest ruff level; the stable shape has three.
+            Severity::Info | Severity::Hint => "info",
         }
         .to_string(),
         location,

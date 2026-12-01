@@ -136,13 +136,19 @@ fn insert(config_path: PathBuf, mtime: SystemTime, len: u64, settings: Arc<Setti
 fn build_settings(project: Option<&Path>, user: Option<&Path>) -> Result<Settings, Error> {
     match (project, user) {
         (Some(project), _) => root_settings(project, ConfigurationOrigin::Ancestor),
-        (None, Some(user)) => root_settings(user, ConfigurationOrigin::UserSettings),
+        (None, Some(user)) => root_settings(
+            user,
+            ConfigurationOrigin::UserSettings {
+                fallback_directory: Path::new("."),
+            },
+        ),
         (None, None) => Ok(Settings::default()),
     }
 }
 
 fn root_settings(config_path: &Path, origin: ConfigurationOrigin) -> Result<Settings, Error> {
     resolve_root_settings(config_path, &NoOpTransformer, origin)
+        .map(|resolved| resolved.settings)
         .map_err(|error| config_error(config_path, error))
 }
 

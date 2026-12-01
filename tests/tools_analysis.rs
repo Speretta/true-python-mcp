@@ -58,7 +58,7 @@ fn ty_check_over_the_wire() {
         codes,
         vec![
             "invalid-assignment",
-            "invalid-return-type",
+            "invalid-explicit-return",
             "invalid-argument-type"
         ]
     );

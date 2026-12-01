@@ -6,43 +6,11 @@
 # make CI green; fix the dependency or record the same evidence.
 [advisories]
 ignore = [
-    # zip 8.6.0, four advisories about attacker-controlled extraction:
-    #   RUSTSEC-2026-0367  SUID/SGID bit preservation during extraction
-    #   RUSTSEC-2026-0368  symlink targets outside the destination directory
-    #   RUSTSEC-2026-0369  Unix permissions applied through unconfined symlinks
-    #   RUSTSEC-2026-0429  abort on a symlink entry with a large declared size
-    # tpmcp never extracts a zip archive. zip reaches the graph only through
-    # ruff_db/ty 0.0.19, which read the compile-time-embedded typeshed
-    # archive from memory (ty_vendored's TYPESHED_ZIP_BYTES and
-    # ruff_db::vendored); no filesystem extraction and no user-supplied
-    # archive is involved. The pinned ruff/ty train requires zip ^8.0, so
-    # cargo refuses 9.0.0 ("failed to select a version for the requirement
-    # `zip = \"^8.0\"`"). Remove these entries when that train allows zip 9.
-    "RUSTSEC-2026-0367",
-    "RUSTSEC-2026-0368",
-    "RUSTSEC-2026-0369",
-    "RUSTSEC-2026-0429",
-    # RUSTSEC-2026-0545/0546/0547/0548: further zip 8.6.0 extraction
-    # advisories. 0545 (WinZip AES authentication on truncated data) and
-    # 0547 (legacy Shrink/Reduce/Implode preallocation) need features this
-    # graph does not enable: ruff_db depends on zip with
-    # `default-features = false`, aes-crypto would pull aes/hmac/pbkdf2/
-    # sha1 and legacy-zip would pull bitstream-io, and none of those crates
-    # are in Cargo.lock. 0546 (ZipArchive::extract symlink targets) and
-    # 0548 (ZipStreamReader local-header names) are APIs ruff_db never
-    # calls: it opens the compile-time-embedded typeshed archive with
-    # ZipArchive::new and reads entries. No attacker-controlled archive
-    # enters the process. `cargo update` cannot move zip to 9: ruff_db
-    # 0.0.19 requires `zip = "^8.0"` and ruff_db/ty are pinned exactly.
-    "RUSTSEC-2026-0545",
-    "RUSTSEC-2026-0546",
-    "RUSTSEC-2026-0547",
-    "RUSTSEC-2026-0548",
     # chrono 0.4.45, RUSTSEC-2026-0543: unmaintained. It reaches the graph
-    # through schemars' chrono04 feature (rmcp JSON schemas) and through
-    # quick-junit -> ruff_db (JUnit XML test reports). tpmcp does not parse
-    # untrusted dates with it. `cargo update` has no newer compatible
-    # chrono; remove when the pinned ruff/ty train drops it.
+    # through schemars' chrono04 feature (rmcp JSON schemas). tpmcp does not
+    # parse untrusted dates with it. `cargo update` has no newer compatible
+    # chrono; remove when schemars/rmcp drop the chrono04 feature or chrono
+    # ships a fixed release.
     "RUSTSEC-2026-0543",
     # paste 1.0.15, RUSTSEC-2024-0436: unmaintained proc-macro used at build
     # time by libcst -> ruff_linter. No paste-generated code runs at tpmcp

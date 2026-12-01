@@ -20,7 +20,7 @@ categories = ["development-tools", "command-line-utilities"]
 # Repo machinery that crate consumers do not need; everything the README
 # and COMPARISON.md quote (examples, licenses, changelog) stays in.
 exclude = [".githooks", ".github", "bench", "scripts", "tests"]
-rust-version = "1.97"
+rust-version = "1.98"
 
 [package.metadata.tpmcp]
 packaging = "build/install-only; excluded tests run from the repository checkout"
@@ -31,17 +31,17 @@ blake3 = "1"
 clap = { version = "4", features = ["derive"] }
 fd-lock = "4"
 rmcp = { version = "3.9", features = ["transport-io"] }
-ruff_db = { version = "=0.0.19", features = ["os"] }
-ruff_diagnostics = "=0.0.19"
-ruff_linter = "=0.17.2"
-ruff_notebook = "=0.0.19"
-ruff_python_ast = "=0.0.19"
-ruff_python_formatter = "=0.0.19"
-ruff_python_parser = "=0.0.19"
-ruff_python_stdlib = "=0.0.19"
-ruff_source_file = "=0.0.19"
-ruff_text_size = "=0.0.19"
-ruff_workspace = "=0.0.19"
+ruff_db = { version = "=0.0.23", features = ["os"] }
+ruff_diagnostics = "=0.0.23"
+ruff_linter = "=0.17.6"
+ruff_notebook = "=0.0.23"
+ruff_python_ast = "=0.0.23"
+ruff_python_formatter = "=0.0.23"
+ruff_python_parser = "=0.0.23"
+ruff_python_stdlib = "=0.0.23"
+ruff_source_file = "=0.0.23"
+ruff_text_size = "=0.0.23"
+ruff_workspace = "=0.0.23"
 rustc-hash = "2"
 salsa = "0.28.5"
 schemars = "1"
@@ -54,11 +54,11 @@ toml = "1"
 tokio = { version = "1", features = ["rt", "macros"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-ty_module_resolver = "=0.0.19"
-ty_python_core = "=0.0.19"
-ty_python_semantic = "=0.0.19"
-ty_site_packages = "=0.0.19"
-ty_vendored = "=0.0.19"
+ty_module_resolver = "=0.0.23"
+ty_python_core = "=0.0.23"
+ty_python_semantic = "=0.0.23"
+ty_site_packages = "=0.0.23"
+ty_vendored = "=0.0.23"
 unicode-normalization = "0.1"
 
 [dev-dependencies]

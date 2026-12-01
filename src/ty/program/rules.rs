@@ -3,8 +3,9 @@
 //!
 //! The ty half of what [`crate::ruff::settings`] does for ruff: `ty_check`
 //! honors per-rule severities from the project's own configuration. Every
-//! rule below was pinned against the real `ty` binary (0.0.19, the version of
-//! the embedded engine) by probing it directly:
+//! rule below was pinned against the real `ty` binary whose diagnostics match
+//! the 0.0.23 embedded engine (CLI 0.0.115 at this refresh) by probing it
+//! directly:
 //!
 //! - the config is the nearest directory — walking up from the anchor — that
 //!   holds a `ty.toml` or a `pyproject.toml` with a `[tool.ty]` table. A
@@ -243,7 +244,7 @@ fn parse_table(path: &Path, label: &str) -> Result<toml::Table, Error> {
 /// of them silently; tpmcp says so.
 fn unusable_rule(name: &str, error: &GetLintError) -> String {
     match error {
-        GetLintError::Removed(_) => format!("rule `{name}` was removed from ty; ignored"),
+        GetLintError::Removed { .. } => format!("rule `{name}` was removed from ty; ignored"),
         GetLintError::Unknown { suggestion, .. } => match suggestion {
             Some(suggestion) => format!(
                 "rule `{name}` is not a known ty rule (did you mean `{suggestion}`?); ignored"
@@ -275,10 +276,14 @@ mod tests {
     }
 
     fn level_of(config: &RuleConfig, rule: &str) -> Option<Severity> {
+        // `rule` may be a registered alias (for example `unresolved-import`
+        // for `import-not-found`); resolve it the way `resolve` does, then
+        // compare canonical names because the selection stores the lint.
+        let lint = default_lint_registry().get(rule).ok()?;
         config
             .selection
             .iter()
-            .find(|(lint, _)| lint.name().as_str() == rule)
+            .find(|(selected, _)| selected.name().as_str() == lint.name().as_str())
             .map(|(_, severity)| severity)
     }
 
