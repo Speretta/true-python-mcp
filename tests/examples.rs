@@ -22,9 +22,7 @@ fn example_files() -> Vec<(PathBuf, String)> {
         if path.extension().and_then(|extension| extension.to_str()) == Some("md") {
             // Windows checkouts may carry CRLF; the fenced-block parser below
             // looks for LF, so normalize before parsing.
-            let text = std::fs::read_to_string(&path)
-                .must()
-                .replace("\r\n", "\n");
+            let text = std::fs::read_to_string(&path).must().replace("\r\n", "\n");
             files.push((path, text));
         }
     }
