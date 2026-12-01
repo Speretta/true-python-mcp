@@ -66,7 +66,7 @@ answer, captured from the real server.
 
 ## Quickstart
 
-**1. Build it.** You need Rust 1.97 or newer; the finished binary needs
+**1. Build it.** You need Rust 1.98 or newer; the finished binary needs
 nothing:
 
 ```sh
@@ -307,7 +307,7 @@ with four jobs:
 - `audit` runs `cargo audit --deny warnings` with the written allowlist in
   `.cargo/audit.toml`; a new advisory blocks the run.
 - `windows` runs the same suite on Windows; two release targets ship there.
-- `msrv` runs `cargo check` with the declared minimum Rust (1.97).
+- `msrv` runs `cargo check` with the declared minimum Rust (1.98).
 
 Three more workflows:
 

@@ -43,7 +43,9 @@ ruff_source_file = "=0.0.23"
 ruff_text_size = "=0.0.23"
 ruff_workspace = "=0.0.23"
 rustc-hash = "2"
-salsa = "0.28.5"
+# ty 0.0.23 still passes a three-argument `cycle_initial`; salsa 0.28.6
+# requires four, so hold the exact patch until the ruff/ty train moves.
+salsa = "=0.28.5"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

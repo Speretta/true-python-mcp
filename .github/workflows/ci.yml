@@ -100,9 +100,9 @@ jobs:
         with:
           suffix: msrv
       - name: Install the MSRV toolchain
-        run: rustup toolchain install 1.97.0 --profile minimal
+        run: rustup toolchain install 1.98.0 --profile minimal
       - name: Check the crate with the declared MSRV
-        run: cargo +1.97.0 check --locked
+        run: cargo +1.98.0 check --locked
 
   # The release workflow ships two Windows targets; this job is the only
   # place the suite runs on Windows. nextest only: fmt and clippy are

@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Rust 1.97 or newer (`rustup` recommended)
+- Rust 1.98 or newer (`rustup` recommended)
 - The [cargo-nextest](https://nexte.st) test runner (latest; plain
   `cargo test` also works):
 

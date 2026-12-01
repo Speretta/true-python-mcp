@@ -65,6 +65,34 @@ fn markdown_edit_survives_real_marimo() {
     assert!(report.contains(&expected), "{report}\nexpected {expected}");
 }
 
+/// Editing a parsed markdown cell drops the bare return the way marimo
+/// 0.26.0's serializer does, while an untouched cell keeps its captured
+/// return byte-exactly.
+#[test]
+fn edited_markdown_cell_strips_the_bare_return() {
+    let src = marimo_fixture("emoji.py");
+    let mut notebook = open(&src).must();
+    notebook.set_source(0, "# Edited").must();
+    let serialized = notebook.serialize();
+
+    let start = serialized.find("@app.cell").must();
+    let end = start + serialized[start..].find("\n\n\n").must();
+    let first = &serialized[start..end];
+    assert!(
+        first.contains("mo.md(r\"\"\"\n    # Edited\n    \"\"\")"),
+        "{serialized}"
+    );
+    assert!(
+        !first.contains("return"),
+        "an edited markdown cell must not carry a bare return:\n{serialized}"
+    );
+    // The untouched markdown cell keeps its captured return.
+    assert!(
+        serialized.contains("    :rocket: :smile:\n    \"\"\")\n    return"),
+        "an untouched markdown cell stays byte-exact:\n{serialized}"
+    );
+}
+
 /// Our re-wrap of an edited markdown cell is byte-identical to what marimo's
 /// own serializer (`format_markdown` + body indentation) produces.
 #[test]
@@ -80,11 +108,23 @@ fn markdown_rewrap_matches_marimo_serializer() {
 
     // Ground truth: regenerate cell 0's block through marimo's serializer.
     const REGEN: &str = r#"
-import sys, textwrap
+import ast, sys, textwrap
 from pathlib import Path
 from marimo._ast.parse import parse_notebook
 from marimo._ast.compiler import compile_cell
 from marimo._ast.codegen import construct_markdown_call, format_markdown
+
+def can_strip_bare_return(cell):
+    # marimo 0.26.0's _can_strip_bare_return, inlined so the oracle derives
+    # the expected shape on both the 0.25 and 0.26 venvs.
+    if not cell.mod.body:
+        return False
+    if cell.code.rstrip(" \t") != cell.code.rstrip(" \t\r\n"):
+        return False
+    return not (
+        len(cell.mod.body) == 1
+        and isinstance(cell.mod.body[0], (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    )
 
 path, new_markdown = sys.argv[1], sys.argv[2]
 src = Path(path).read_text()
@@ -97,12 +137,13 @@ object.__setattr__(impl, "code", construct_markdown_call(new_markdown, '\"\"\"',
 object.__setattr__(impl, "markdown", new_markdown)
 body = format_markdown(impl)
 # Original decorator + signature lines of cell 0, then marimo's to_functiondef
-# markdown branch: header + indented body + bare return.
+# markdown branch: header + indented body + the return only when 0.26 keeps it.
 start = src.index("@app.cell")
 lines = src[start:].split("\n")
 cut = next(i for i, line in enumerate(lines) if "mo.md(" in line)
 header = "\n".join(lines[:cut]) + "\n"
-sys.stdout.write(header + textwrap.indent(body, "    ") + "\n    return")
+suffix = "" if can_strip_bare_return(impl) else "\n    return"
+sys.stdout.write(header + textwrap.indent(body, "    ") + suffix)
 "#;
     let dir = std::env::temp_dir().join(format!("tpmcp-md-regen-{}", std::process::id()));
     std::fs::create_dir_all(&dir).must();
@@ -143,9 +184,11 @@ fn set_type_converts_between_code_and_markdown() {
         serialized.contains("@app.cell(hide_code=True)"),
         "{serialized}"
     );
+    let converted = "    mo.md(r\"\"\"\n    ## Converted\n\n    from code\n    \"\"\")";
+    assert!(serialized.contains(converted), "{serialized}");
     assert!(
-        serialized.contains("    mo.md(r\"\"\"\n    ## Converted\n\n    from code\n    \"\"\")"),
-        "{serialized}"
+        serialized.contains(&format!("{converted}\n\n\n")),
+        "the converted markdown cell must not carry a bare return:\n{serialized}"
     );
 
     let Some(py) = ground_truth_python() else {

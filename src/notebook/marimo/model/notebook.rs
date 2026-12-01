@@ -58,6 +58,11 @@ impl Notebook for MarimoNotebook {
         }
         self.cells[index].set_source_text(text);
         self.metas[index].edited = true;
+        if self.metas[index].md.is_some() {
+            // marimo 0.26.0 strips the bare return from a markdown cell; an
+            // edit regenerates the block, so drop the parsed return.
+            self.metas[index].return_suffix = Some(String::new());
+        }
         // The edit refreshes the return and signature the way marimo's
         // serializer would write them (see `create::canonicalize_after_edit`),
         // so the file never carries a stale-return or stale-signature finding.
