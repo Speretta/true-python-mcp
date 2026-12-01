@@ -20,7 +20,11 @@ fn example_files() -> Vec<(PathBuf, String)> {
     for entry in std::fs::read_dir(&dir).must() {
         let path = entry.must().path();
         if path.extension().and_then(|extension| extension.to_str()) == Some("md") {
-            let text = std::fs::read_to_string(&path).must();
+            // Windows checkouts may carry CRLF; the fenced-block parser below
+            // looks for LF, so normalize before parsing.
+            let text = std::fs::read_to_string(&path)
+                .must()
+                .replace("\r\n", "\n");
             files.push((path, text));
         }
     }
