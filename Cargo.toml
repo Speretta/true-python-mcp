@@ -14,7 +14,7 @@ keywords = ["mcp", "jupyter", "marimo", "notebook", "ruff"]
 categories = ["development-tools", "command-line-utilities"]
 # The published crate is build/install-only. `tests` is excluded, so test
 # targets and their fixtures are not shipped; the full suite runs from a
-# repository checkout (see README, Packaging). Test auto-discovery stays on
+# repository checkout (see docs/DEVELOPMENT.md, Packaging). Test auto-discovery stays on
 # for the repository, so `cargo package` prints "ignoring test ..." notices;
 # those notices are expected.
 # Repo machinery that crate consumers do not need; everything the README

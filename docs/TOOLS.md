@@ -1,0 +1,49 @@
+# Tool reference
+
+tpmcp exposes 17 tools by default; `--file-tools` adds 6 file tools.
+
+Every tool answers in markdown (default) or JSON (`"format": "json"`).
+
+## Cell references
+
+A cell reference is a 0-based index (negative counts from the end), a Jupyter
+id, or a marimo name. A numeric string is read as an index when no id or name
+matches, so `"2"` works on a fresh marimo cell while a real id `"2"` still
+wins. A marimo markdown cell takes raw Markdown text: choose the markdown cell
+type and pass the text. Do not write `mo.md(...)`; tpmcp adds the wrapper. For
+a value computed at run time use a code cell whose source is `mo.md(f"...")`.
+A range that covers the entire cell body is a whole-cell replacement and
+normalizes a pasted `mo.md(...)` wrapper; a partial range is a literal patch
+and preserves its text.
+
+## Tools
+
+| Tool | What it does |
+| --- | --- |
+| `notebook_read` | Shows the cells of a notebook: as an outline, with line numbers, or with outputs; validation and lint findings can ride along. A file that is not a notebook (a `.md` export, a corrupt `.ipynb`) comes back as raw numbered text under a fallback marker instead of an error. |
+| `notebook_search` | Finds cells without reading the notebook: a text in cell sources and/or stored outputs, or just the cells that failed when the notebook ran, with the error and a capped traceback. |
+| `notebook_create` | Creates a new notebook (`.ipynb` or marimo `.py`), or converts an existing one (`from_path`; `.md` exports to markdown). With `source_revision` it relocates a same-format notebook byte-for-byte and deletes the source; a conversion to another format keeps the source because the bytes differ. |
+| `cell_edit` | Replaces a piece of text inside one cell. If the revision is stale but `old_string` still matches and the cell is addressed by its Jupyter id or marimo name, the edit is rebased onto the current file (`rebased: true`); an index ref is refused, because a racing index may point at a different cell. Repeating an applied edit answers `already_applied` without writing. |
+| `cell_set_source` | Replaces a whole cell, or a line range in it. |
+| `cell_insert` | Adds a new cell (a fresh id and empty outputs/metadata); use `cell_move` to move an existing cell with its identity intact. |
+| `cell_delete` | Deletes cells permanently, either by explicit `cells` references or by one literal `source_contains` filter over every cell's full source (Markdown notes and string values included; outputs are not scanned). The two forms are mutually exclusive; an empty filter or no match is an error. A source delete needs `confirm: true`, and `dry_run: true` reports `would_delete` without writing. Both formats carry the full restore payload for every deleted cell: source plus id, metadata, outputs, execution_count and attachments (marimo: kind/name). The markdown answer embeds it in one fenced JSON block (the same `deleted` array the JSON answer returns) and keeps a header, brief source and outputs summary; pass one `deleted` entry to `cell_restore`. |
+| `cell_restore` | Puts a deleted cell back from exactly one `cell_delete` entry. Jupyter rebuilds every field (attachments included on markdown and raw cells) and reuses the id when it is still free; restoring a cell already present is a no-op, and an id taken by another cell reports `taken_id` and inserts a copy under a fresh id unless an identical cell already exists. A payload without `extra` restores a cell with empty outputs and metadata. marimo rebuilds an app code/markdown cell from the source and keeps its name (an identical cell under that name is the same no-op, a different one is refused, as is a setup/function/class block). Where no id can match (nbformat < 4.5, an id-less payload, an anonymous marimo cell) a retried restore duplicates and the answer warns. |
+| `cell_move` | Moves one cell or a block (`cells`) to a post-removal `to` index or an `after_id`/`before_id` anchor, preserving id, source, outputs, execution_count, metadata and attachments. |
+| `cell_duplicate` | Copies a cell right after itself with a new id; source, metadata and attachments come along, outputs and the execution count only with `with_outputs: true`. A marimo copy keeps the cell's name, so two cells share it and addressing by that name is ambiguous until one is renamed with `cell_update.name`. |
+| `cell_update` | Changes cell properties in one call: type (code/markdown/raw), metadata (Jupyter only; the previous value comes back in the answer), cleared outputs, and/or a marimo cell name (an empty name clears it; exactly one cell, and only the `def` line changes). A type conversion discloses dropped outputs/attachments. |
+| `notebook_check` | Finds problems without changing anything: a broken notebook structure, merge conflict marks, marimo graph errors (two cells defining the same name, a cycle) or two cells sharing a cell name (a warning: addressing one of them by name is ambiguous). A separate report-only style section checks each code cell with the ruff formatter (nearest project config), reports the cell index and the exact diff for every cell it would change, and reports style unavailable rather than guessing when the formatter cannot check a cell. It never formats, writes or changes the revision. JSON adds a `style` object with `status`, `checked_cells`, `issue_count`, `issues` and `unavailable`. |
+| `ruff_check` | Finds problems in any `.py`, `.pyi`, or `.ipynb` file (uses the nearest project ruff/pyproject config, falling back to the global user config). With `fix: true` it repairs the safe ones. |
+| `ruff_format` | Formats any `.py`, `.pyi`, or `.ipynb` file. Pass `cells` to format selected notebook cells in isolation (the per-cell fixed point a standalone checker validates). With `check: true` it only shows what would change. |
+| `ty_check` | Type-checks any `.py`, `.pyi`, or `.ipynb` against annotations and imports (Astral's ty, compiled in; no interpreter, no subprocess). Pass `python` to check against a specific venv; otherwise auto-discovers it. Notebook diagnostics carry a 0-based `cell` index. Per-rule severities come from the project's `ty.toml` `[rules]` or `pyproject.toml` `[tool.ty.rules]` (`ignore`/`warn`/`error`); the answer names the config that applied and anything in it tpmcp did not honor. |
+| `py_docs` | Resolve a library symbol (function/method/class/attribute) to its signature, return type, parameters and docstring; fully local, no interpreter, no external API; pass `python` to target a specific venv. |
+| `py_module_members` | List a module's public members with one-line signatures and docstrings. |
+| `py_read` / `py_write` / `py_edit` | Read, write, and edit plain Python files (only with `--file-tools`). `py_write` can take `from_path` instead of `content`. |
+| `file_copy` | Copy a file byte-for-byte through tpmcp by path, without round-tripping the content through the agent's context (only with `--file-tools`): the `cp` for hosts without a shell or copy tool. Use it to place a source file before streaming its content into a cell with `source_file`. Takes an optional `revision` to refuse clobbering anything but that exact `dest`; without one it overwrites unconditionally, like `cp`. Refuses a source and dest that name the same file. |
+| `file_move` | The `mv` counterpart (only with `--file-tools`): the same verified copy, then the source is removed. The removal runs only after the copy is verified, so a failed move never loses bytes; if only the removal fails, the answer says so and `dest` stands. Refuses a source and dest that name the same file. |
+| `file_delete` | The `rm` counterpart (only with `--file-tools`). Takes an optional `revision` to refuse deleting anything but that exact file; without one it deletes unconditionally, like `rm`. Returns the revision of the bytes it removed. It reads the file first (to report that revision and honor the revision guard), so it refuses a file over the 32 MiB read cap or one that is not readable text; it is not a bare unlink. |
+
+`cell_delete` puts the restore payload block before the human summary, so a
+cap that drops the tail keeps the machine-readable part. The markdown answer
+is not capped: deleting a cell with a 100 KB output produces an answer of
+about 100 KB. `format=json` returns the same `deleted` array without the human
+summary.
