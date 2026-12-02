@@ -61,8 +61,8 @@ current session.
 `notebook_read(detail="diff")` defaults to `base="initial"`; `"last_read"`
 compares with the state before the current read, and passing a revision a read
 returned resolves the recorded snapshot with that revision. `detail="diff"`
-does not page with `start`/`limit` and ignores `with_outputs` and
-`diagnostics`.
+does not page: `start`, `limit` and `diagnostics` are refused rather than
+silently ignored.
 
 `cell_set_source(restore_initial=true)` refuses a cell that did not exist at
 the first read. With cell ids (Jupyter 4.5+) or marimo names, the restore

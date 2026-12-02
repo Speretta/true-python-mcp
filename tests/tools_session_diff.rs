@@ -110,6 +110,25 @@ fn diff_without_a_recorded_baseline_is_an_error() {
 }
 
 #[test]
+fn diff_rejects_paging_and_diagnostics() {
+    let dir = temp_dir("session-diff-args");
+    let path = dir.join("nb.ipynb");
+    let mut server = Server::start(BIN, &[]);
+    let _revision = create_notebook(&mut server, &path);
+    let (err, text, _) = server.call(
+        "notebook_read",
+        json!({"path": path, "detail": "diff", "start": 0}),
+    );
+    assert!(err, "detail=diff does not page: {text}");
+    assert!(text.contains("does not page"), "{text}");
+    let (err, text, _) = server.call(
+        "notebook_read",
+        json!({"path": path, "detail": "diff", "diagnostics": "check"}),
+    );
+    assert!(err, "detail=diff does not run diagnostics: {text}");
+}
+
+#[test]
 fn markdown_diff_names_changed_added_and_removed_cells() {
     let dir = temp_dir("session-diff-markdown");
     let path = dir.join("nb.ipynb");

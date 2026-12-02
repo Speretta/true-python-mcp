@@ -78,6 +78,15 @@ pub(super) fn read_response(
     snapshots: Snapshots,
 ) -> Result<CallToolResult, Error> {
     if args.detail == Detail::Diff {
+        if args.start.is_some()
+            || args.limit.is_some()
+            || !matches!(args.diagnostics, DiagnosticsLevel::None)
+        {
+            return Err(Error::invalid_input(
+                "detail=diff does not page and does not run diagnostics; omit start, limit and \
+                 diagnostics",
+            ));
+        }
         return diff_response(args, &snapshot, &notebook, &snapshots);
     }
     if args.base.is_some() {
