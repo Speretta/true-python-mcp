@@ -87,6 +87,31 @@ fn a_block_move_that_keeps_the_call_is_quiet() {
 }
 
 #[test]
+fn a_parameter_annotation_counts_as_an_outside_reference() {
+    let dir = temp_dir("move-refs-annotation");
+    let path = dir.join("nb.ipynb");
+    let mut server = Server::start(BIN, &[]);
+    let revision = create(
+        &path,
+        &[
+            "class Config:\n    pass\n",
+            "def load(config: Config) -> None:\n    return None\n",
+            "x = 1\n",
+        ],
+    );
+    let (err, text, sc) = server.call(
+        "cell_move",
+        json!({"path": path, "from": 0, "to": 2, "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["outside_references"]["sites"][0]["cell"], 0, "{text}");
+    assert_eq!(
+        sc["outside_references"]["sites"][0]["name"], "Config",
+        "{text}"
+    );
+}
+
+#[test]
 fn a_no_op_move_is_quiet() {
     let dir = temp_dir("move-refs-noop");
     let path = dir.join("nb.ipynb");

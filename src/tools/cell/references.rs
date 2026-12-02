@@ -142,6 +142,34 @@ impl Names {
         body(self);
         self.depth -= 1;
     }
+
+    /// Visit parameter annotations and defaults in the enclosing scope. The
+    /// parameter names are local, so they are not bindings here.
+    fn visit_parameters(&mut self, parameters: &ruff_python_ast::Parameters) {
+        for argument in parameters
+            .posonlyargs
+            .iter()
+            .chain(parameters.args.iter())
+            .chain(parameters.kwonlyargs.iter())
+        {
+            if let Some(annotation) = &argument.parameter.annotation {
+                self.visit_expr(annotation);
+            }
+            if let Some(default) = &argument.default {
+                self.visit_expr(default);
+            }
+        }
+        if let Some(vararg) = &parameters.vararg
+            && let Some(annotation) = &vararg.annotation
+        {
+            self.visit_expr(annotation);
+        }
+        if let Some(kwarg) = &parameters.kwarg
+            && let Some(annotation) = &kwarg.annotation
+        {
+            self.visit_expr(annotation);
+        }
+    }
 }
 
 impl<'a> Visitor<'a> for Names {
@@ -151,22 +179,12 @@ impl<'a> Visitor<'a> for Names {
                 if self.depth == 0 {
                     self.defs.insert(function.name.as_str().to_string());
                 }
-                // Decorators, defaults and annotations evaluate in the
+                // Decorators, annotations and defaults evaluate in the
                 // enclosing scope; the body opens a new one.
                 for decorator in function.decorator_list.iter() {
                     self.visit_expr(&decorator.expression);
                 }
-                for argument in function
-                    .parameters
-                    .posonlyargs
-                    .iter()
-                    .chain(function.parameters.args.iter())
-                    .chain(function.parameters.kwonlyargs.iter())
-                {
-                    if let Some(default) = &argument.default {
-                        self.visit_expr(default);
-                    }
-                }
+                self.visit_parameters(&function.parameters);
                 if let Some(returns) = &function.returns {
                     self.visit_expr(returns);
                 }
@@ -185,6 +203,9 @@ impl<'a> Visitor<'a> for Names {
                 }
                 for base in class.bases() {
                     self.visit_expr(base);
+                }
+                for keyword in class.keywords() {
+                    self.visit_expr(&keyword.value);
                 }
                 self.nested(|names| {
                     for inner in class.body.iter() {
@@ -232,16 +253,7 @@ impl<'a> Visitor<'a> for Names {
             },
             Expr::Lambda(lambda) => {
                 if let Some(parameters) = &lambda.parameters {
-                    for argument in parameters
-                        .posonlyargs
-                        .iter()
-                        .chain(parameters.args.iter())
-                        .chain(parameters.kwonlyargs.iter())
-                    {
-                        if let Some(default) = &argument.default {
-                            self.visit_expr(default);
-                        }
-                    }
+                    self.visit_parameters(parameters);
                 }
                 self.nested(|names| names.visit_expr(&lambda.body));
             }
