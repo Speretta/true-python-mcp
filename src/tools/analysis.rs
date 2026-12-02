@@ -5,7 +5,7 @@
 //! revision, and return the new revision: same conflict-safety contract as
 //! the cell tools.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
@@ -15,13 +15,15 @@ use serde_json::json;
 
 use crate::error::Error;
 use crate::fs;
-use crate::notebook::{Notebook, Severity};
+use crate::notebook::{AnyNotebook, Notebook, Severity};
 use crate::render::Format;
 use crate::ruff::{self, FormatWrite, SafeFixes};
 use crate::server::Tpmcp;
 use crate::tools::blocking;
 use crate::tools::cell::CellRef;
-use crate::tools::{JsonArraySchema, deserialize_opt_json_or_string, read_notebook, respond};
+use crate::tools::{
+    JsonArraySchema, Snapshots, deserialize_opt_json_or_string, read_notebook, respond,
+};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct RuffCheckArgs {
@@ -130,12 +132,11 @@ impl Tpmcp {
         description = "Format a .py/.pyi file or .ipynb notebook with ruff. Formats in place by \
                        default (requires revision, returns the new revision); check=true \
                        returns a diff without writing. Notebook formatting changes only the \
-                       reformatted cells: a canonical layout stays byte-identical outside \
-                       them, and a non-canonical layout normalizes once on the first write. \
-                       Pass cells (0-based index or Jupyter id) to format selected code cells \
-                       in isolation through the notebook serializer, so each passes ruff format \
-                       --check as its own file; a selected markdown or raw cell is skipped and \
-                       reported in skipped_non_code_cells. Example: {\"path\": \"main.py\", \
+                       reformatted cells; a non-canonical layout normalizes once on the first \
+                       write. Pass cells (0-based index or Jupyter id) to format selected code \
+                       cells in isolation through the notebook serializer, so each is a \
+                       standalone format fixed point; a selected markdown or raw cell is skipped \
+                       and reported in skipped_non_code_cells. Example: {\"path\": \"main.py\", \
                        \"check\": true}.",
         annotations(
             read_only_hint = false,
@@ -200,9 +201,9 @@ impl Tpmcp {
                        marimo: graph semantics (multiple definitions, cycles, setup root, syntax \
                        errors), duplicate names, undefined mo, and stale return/signature drift. \
                        Returns error/warning/info findings; none means clean. A report-only style \
-                       section names each code cell ruff format would change and shows the exact \
-                       diff; nothing is written and the revision is unchanged. Use after edits \
-                       or merges.",
+                       section names each code cell ruff format would change with its diff; a \
+                       session section lists cells changed since the first read. Nothing is \
+                       written and the revision is unchanged. Use after edits or merges.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -214,24 +215,30 @@ impl Tpmcp {
         &self,
         Parameters(args): Parameters<NotebookCheckArgs>,
     ) -> Result<CallToolResult, Error> {
+        let snapshots = self.snapshots();
         blocking(move || {
             let (snapshot, notebook) = read_notebook(&args.path)?;
             let findings = notebook.check();
             let style = style::StyleReport::check(&args.path, &notebook);
             let label = notebook.format_label();
+            let session = session_changes(&snapshots, &args.path, &snapshot, &notebook);
             Ok(respond(
                 args.format,
                 || {
-                    notebook_check_markdown(
+                    let mut out = notebook_check_markdown(
                         &args.path,
                         &label,
                         &snapshot.revision,
                         &findings,
                         &style,
-                    )
+                    );
+                    if let Some((base_revision, diff)) = &session {
+                        out.push_str(&diff.session_markdown(base_revision, &snapshot.revision));
+                    }
+                    out
                 },
                 || {
-                    json!({
+                    let mut value = json!({
                         "path": args.path.display().to_string(),
                         "format": label,
                         "revision": snapshot.revision,
@@ -240,7 +247,12 @@ impl Tpmcp {
                         "info_count": count(&findings, Severity::Info),
                         "findings": findings,
                         "style": report::style_json(&style),
-                    })
+                    });
+                    if let Some((base_revision, diff)) = &session {
+                        value["session_changes"] =
+                            diff.session_json(base_revision, &snapshot.revision);
+                    }
+                    value
                 },
             ))
         })
@@ -256,3 +268,21 @@ use report::count;
 
 use cell_format::format_selected_cells;
 use report::{check_json, check_markdown, format_json, format_markdown, notebook_check_markdown};
+
+/// The report-only `notebook_check` section for cells changed since the first
+/// read in this session. `None` when the path has no recorded baseline or the
+/// bytes still match it.
+fn session_changes(
+    snapshots: &Snapshots,
+    path: &Path,
+    snapshot: &fs::Snapshot,
+    notebook: &AnyNotebook,
+) -> Option<(String, crate::tools::notebook::diff::Diff)> {
+    let base = snapshots.initial(path)?;
+    if base.revision == snapshot.revision {
+        return None;
+    }
+    let base_notebook = crate::notebook::open(&base.content).ok()?;
+    let diff = crate::tools::notebook::diff::compare(&base_notebook, notebook);
+    (!diff.is_empty()).then_some((base.revision, diff))
+}

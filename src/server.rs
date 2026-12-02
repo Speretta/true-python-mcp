@@ -98,7 +98,9 @@ impl ServerHandler for Tpmcp {
                  string is read as an index when no id or name matches, and an explicit id or \
                  name always wins. notebook_create makes or converts notebooks (from_path; the \
                  extension picks .ipynb Jupyter, .py marimo or .md export); notebook_check \
-                 validates without writing; notebook_search finds cells by content or failure. \
+                 validates without writing and reports the cells changed since the first read \
+                 in this session; run it before claiming success; notebook_search finds cells \
+                 by content or failure. \
                  ruff_check lints .py, .pyi and .ipynb (notebook diagnostics carry a 0-based \
                  cell index) and ruff_format formats them. Every mutating notebook, cell and \
                  analysis tool requires the current revision and returns the new one. Use the \
