@@ -167,8 +167,8 @@ impl Tpmcp {
                        flagged as broken; seed at least one cell. Conversions never drop content \
                        silently: unconvertible cells are kept and reported as warnings. With \
                        source_revision and from_path, a same-format notebook moves \
-                       byte-for-byte (the target must equal the source revision); a \
-                       different-format conversion keeps the source. Example: \
+                       byte-for-byte (the target must equal the source revision) and removes the \
+                       source; a different-format conversion keeps the source. Example: \
                        {\"path\": \"app.py\", \"cells\": [{\"cell_type\": \"code\", \"source\": \
                        \"x = 1\"}]}.",
         annotations(

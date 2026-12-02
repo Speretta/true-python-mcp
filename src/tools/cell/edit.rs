@@ -42,7 +42,8 @@ impl Tpmcp {
                        outputs and metadata are preserved. Address by 0-based index, Jupyter id or marimo \
                        name; \"2\" falls back to an index. If another writer may change the file \
                        between your read and this call, address the cell by id or name; a single \
-                       sequential call may use an index. Example: {\"cell\": 2, \
+                       sequential call may use an index. A code write that is not a ruff format \
+                       fixed point gets a format note. Example: {\"cell\": 2, \
                        \"old_string\": \"x = 1\", \"new_string\": \"x = 2\"}.",
         annotations(
             read_only_hint = false,
@@ -126,7 +127,8 @@ impl Tpmcp {
                        range that covers the entire cell body is a whole-cell replacement; a \
                        partial range is a literal patch. Provide source inline or via \
                        source_file; restore_initial=true restores the exact first-read bytes \
-                       (mutually exclusive with source). Returns the new cell source and \
+                       (mutually exclusive with source). A code write that is not a ruff format \
+                       fixed point gets a format note. Returns the new cell source and \
                        revision; outputs and metadata are preserved. Address by 0-based index, \
                        Jupyter id or marimo name; \"2\" falls back to an index. Markdown cells \
                        take raw Markdown text: choose the markdown cell type and pass the text. \

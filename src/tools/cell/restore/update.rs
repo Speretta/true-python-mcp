@@ -19,7 +19,8 @@ impl Tpmcp {
     #[tool(
         title = "Update Cell Properties",
         description = "Change cell properties: type (code, markdown, raw), metadata (Jupyter \
-                       only; full replace), clear outputs (Jupyter only), and/or a marimo name \
+                       only; full replace, previous value returned), clear outputs (Jupyter only), \
+                       and/or a marimo name \
                        (\"\" clears it to def _()). cells is always an array (index, Jupyter id \
                        or marimo name), even for one; omit it only to clear outputs everywhere \
                        (name needs one target). At least one property. A rename changes only the \

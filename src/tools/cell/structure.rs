@@ -160,7 +160,8 @@ impl Tpmcp {
                        cell_insert creates a fresh cell instead, and \
                        cell_delete is permanent. Returns the affected final range and the new \
                        revision. Address by 0-based index, Jupyter id or marimo name; \"2\" falls back \
-                       to an index. Example: {\"from\": 2, \"to\": 0}.",
+                       to an index. The answer warns when a moved definition is still referenced \
+                       outside the block. Example: {\"from\": 2, \"to\": 0}.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
