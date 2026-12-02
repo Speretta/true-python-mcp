@@ -138,6 +138,49 @@ fn a_cell_added_after_the_first_read_has_no_initial_source() {
 }
 
 #[test]
+fn restore_initial_preserves_crlf_line_endings() {
+    let dir = temp_dir("restore-initial-crlf");
+    let path = dir.join("nb.ipynb");
+    let initial = "x = 1\r\n# keep\r\n";
+    std::fs::write(
+        &path,
+        serde_json::to_string(&json!({
+            "cells": [
+                {"cell_type": "code", "execution_count": null, "id": "crlf",
+                 "metadata": {}, "outputs": [], "source": initial}
+            ],
+            "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+        }))
+        .must(),
+    )
+    .must();
+    let mut server = Server::start(BIN, &[]);
+    let (err, text, read) = server.call("notebook_read", json!({"path": path, "format": "json"}));
+    assert!(!err, "{text}");
+    assert_eq!(read["cells"][0]["eol"], "crlf", "{text}");
+    let revision = read["revision"].as_str().must().to_string();
+    let (err, text, sc) = server.call(
+        "cell_set_source",
+        json!({"path": path, "cell": 0, "source": "x = 2\n# keep\n",
+               "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    let revision = sc["revision"].as_str().must().to_string();
+    let (err, text, sc) = server.call(
+        "cell_set_source",
+        json!({"path": path, "cell": 0, "restore_initial": true,
+               "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["exact_bytes"], true, "{text}");
+    assert_eq!(sc["source"], initial, "{text}");
+    let (err, text, read) = server.call("notebook_read", json!({"path": path, "format": "json"}));
+    assert!(!err, "{text}");
+    assert_eq!(read["cells"][0]["eol"], "crlf", "{text}");
+    assert_eq!(read["cells"][0]["source"], initial, "{text}");
+}
+
+#[test]
 fn an_id_less_notebook_restores_by_index_and_says_so() {
     let dir = temp_dir("restore-initial-noids");
     let path = dir.join("nb.ipynb");
