@@ -43,6 +43,30 @@ fn an_unformatted_code_write_names_the_cell() {
 }
 
 #[test]
+fn a_cell_edit_that_leaves_unformatted_code_gets_the_note() {
+    let dir = temp_dir("format-hint-edit");
+    let path = dir.join("nb.ipynb");
+    let mut server = Server::start(BIN, &[]);
+    let (err, text, _) = server.call(
+        "notebook_create",
+        json!({"path": path, "cells": [{"cell_type": "code", "source": "x = 1\n"}]}),
+    );
+    assert!(!err, "{text}");
+    let revision = revision_of(&text);
+    let (err, text, sc) = server.call(
+        "cell_edit",
+        json!({"path": path, "cell": 0, "old_string": "x = 1", "new_string": "x = 1+1",
+               "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["format_hint"]["cell"], 0, "{text}");
+    assert_eq!(
+        sc["format_hint"]["ruff_format_fixed_point"], false,
+        "{text}"
+    );
+}
+
+#[test]
 fn a_formatted_write_and_a_markdown_write_are_quiet() {
     let dir = temp_dir("format-hint-quiet");
     let path = dir.join("nb.ipynb");
