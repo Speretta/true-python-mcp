@@ -57,6 +57,7 @@ fn restore_initial_returns_the_exact_first_read_bytes() {
     assert!(!err, "{text}");
     assert_eq!(sc["restored"], true, "{text}");
     assert_eq!(sc["restored_from"], "initial", "{text}");
+    assert_eq!(sc["matched_by"], "id", "{text}");
     assert_eq!(sc["exact_bytes"], true, "{text}");
     assert_eq!(sc["source"], initial, "{text}");
     assert_eq!(sc["new_bytes"], initial.len(), "{text}");

@@ -7,9 +7,11 @@
 //!
 //! The scan is deliberately conservative: a name is a definition only when it
 //! is bound at module level (assignment, function/class, import), and a
-//! reference is a `Name` load in another cell that the cell does not itself
-//! bind. Parsing or walking failures skip the cell instead of failing the
-//! move: this is advisory evidence, never a block.
+//! reference is a `Name` load, or a module-level `+=`/`del` target, in another
+//! cell that the cell does not itself bind. It does not model function
+//! parameter scope or every binding form (`global`, `except ... as`, PEP 695);
+//! the warning is advisory. Parsing or walking failures skip the cell instead
+//! of failing the move: this is evidence, never a block.
 
 use std::collections::BTreeSet;
 
@@ -135,6 +137,20 @@ impl Names {
         }
     }
 
+    /// An augmented-assignment target both reads and writes. At module level
+    /// it is an outside reference for the move scan; a nested target is local
+    /// and only its attribute/subscript bases are walked.
+    fn aug_target(&mut self, target: &Expr) {
+        if let Expr::Name(name) = target {
+            if self.depth == 0 {
+                self.refs
+                    .push((name.id.as_str().to_string(), self.line_of(target)));
+            }
+            return;
+        }
+        self.visit_expr(target);
+    }
+
     /// Walk a nested body (function/class/lambda/comprehension) with the
     /// depth raised, so its stores are local.
     fn nested(&mut self, body: impl FnOnce(&mut Self)) {
@@ -235,6 +251,13 @@ impl<'a> Visitor<'a> for Names {
                 }
                 self.visit_expr(&alias.value);
             }
+            Stmt::AugAssign(aug) => {
+                // `x += 1` reads the previous `x` before rebinding it. Treat
+                // the target as a reference, not only as a definition, so a
+                // moved definition used by `+=` is still named.
+                self.visit_expr(&aug.value);
+                self.aug_target(&aug.target);
+            }
             _ => walk_stmt(self, stmt),
         }
     }
@@ -246,6 +269,12 @@ impl<'a> Visitor<'a> for Names {
                     self.defs.insert(name.id.as_str().to_string());
                 }
                 ExprContext::Load => {
+                    self.refs
+                        .push((name.id.as_str().to_string(), self.line_of(expr)));
+                }
+                ExprContext::Del if self.depth == 0 => {
+                    // `del x` at module level reads the binding it removes;
+                    // it is an outside reference for the move scan.
                     self.refs
                         .push((name.id.as_str().to_string(), self.line_of(expr)));
                 }

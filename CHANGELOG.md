@@ -9,9 +9,12 @@ release.
 
 - `notebook_read(detail="diff")` compares cell sources with a baseline
   recorded by the first or last read of this server process
-  (`base="initial"`, `"last_read"`, or a revision a read returned). Cells are
+  (`base="initial"`, `"last_read"`, or the initial or most recent read
+  revision). The cache retains only those two snapshots; an intermediate
+  revision is refused. Cells are
   matched by Jupyter id or marimo name, so a move is not reported as a
-  rewrite. JSON reads expose `source_bytes`, `ends_with_newline` and `eol` per
+  rewrite; `matched_by` says `id`, `name`, or `index`. JSON reads expose
+  `source_bytes`, `ends_with_newline` and `eol` per
   cell.
 - `cell_set_source(restore_initial=true)` restores one cell to the exact
   source bytes recorded by the first read in this session, trailing newline
@@ -19,7 +22,11 @@ release.
   matched by index reports `matched_by: "index"`.
 - `cell_move` warns when the moved block defines a name that remaining
   Jupyter code cells still reference, naming the outside cells and lines.
-  marimo resolves references by graph, so it stays quiet.
+  marimo resolves references by graph, so it stays quiet. The scan is
+  advisory and heuristic: module-level bindings and `Name` loads include
+  `+=` and `del` targets, but function-parameter shadowing can over-warn,
+  `global`, `except ... as`, PEP 695, and walrus-in-comprehension bindings can
+  be missed, and a later local binding can suppress an earlier reference.
 - `cell_edit` and `cell_set_source` add a format note when a written Jupyter
   code cell is not a ruff format fixed point, naming the cell and suggesting
   `notebook_check` or `ruff_format` with `cells=[N]`.

@@ -261,6 +261,20 @@ fn cell_restore_payload_schema_is_strict() {
 }
 
 #[test]
+fn file_tools_list_stays_within_its_budget() {
+    let mut server = Server::start(BIN, &["--file-tools"]);
+    let tools = server.tools();
+    let count = tools["tools"].as_array().must().len();
+    assert_eq!(count, 23, "17 default tools plus 6 file tools");
+    let serialized = serde_json::to_string(&tools).must();
+    assert!(
+        serialized.len() <= 40_708,
+        "file tools/list grew to {} bytes; keep the schema lean",
+        serialized.len()
+    );
+}
+
+#[test]
 fn file_move_description_keeps_the_transfer_contract() {
     let mut server = Server::start(BIN, &["--file-tools"]);
     let descriptions = server.tool_descriptions();

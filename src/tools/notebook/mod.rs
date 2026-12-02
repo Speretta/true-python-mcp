@@ -34,8 +34,9 @@ impl Tpmcp {
         title = "Read Notebook",
         description = "Read a notebook (Jupyter .ipynb or marimo .py) as indexed markdown or \
                        JSON. detail=outline lists cells without bodies; detail=diff compares \
-                       sources with a recorded baseline (base=initial, last_read, or a revision) \
-                       and reports changed/added/removed cells; diagnostics attaches validation \
+                       sources with a recorded baseline (base=initial, last_read, or the \
+                       initial/most recent read revision) and reports changed/added/removed \
+                       cells; diagnostics attaches validation \
                        and lint findings. start/limit page through cells. Returns the revision \
                        required by all mutating tools. Never read notebooks as raw JSON or \
                        Python. A non-notebook (.md export, corrupt .ipynb, any readable text) \

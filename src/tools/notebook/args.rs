@@ -24,7 +24,7 @@ pub struct NotebookReadArgs {
     #[serde(default)]
     pub detail: Detail,
     /// Baseline for detail=diff: "initial" (default), "last_read", or a
-    /// recorded revision.
+    /// retained read revision.
     pub base: Option<String>,
     /// "none", "summary" (default) or "full" output rendering.
     #[serde(default)]

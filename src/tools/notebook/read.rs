@@ -136,8 +136,8 @@ fn diff_response(
             "detail=diff needs a snapshot of {} recorded in this session, but base \
              {base_key:?} was not found. Read the notebook first with notebook_read: the \
              first read records the initial baseline and the last read records the \
-             last-read baseline. Accepted bases: initial, last_read, or a revision a read \
-             returned",
+             last-read baseline. Accepted bases: initial, last_read, or the initial or most \
+             recent read revision; intermediate revisions are not retained",
             args.path.display()
         )));
     };

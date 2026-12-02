@@ -50,9 +50,8 @@ pub(crate) struct Diff {
     unchanged: usize,
     base_cells: usize,
     current_cells: usize,
-    /// Every matched cell carried a stable reference, so a move is not
-    /// mistaken for a rewrite.
-    matched_by_id: bool,
+    /// The reference rule that matched cells: `id`, `name`, or `index`.
+    matched_by: &'static str,
 }
 
 impl Diff {
@@ -87,7 +86,7 @@ impl Diff {
             self.current_cells,
             self.counts()
         );
-        if !self.matched_by_id {
+        if self.matched_by == "index" {
             out.push_str(
                 "matching: index (the file has cells without a stable id/name; a move appears \
                  as changes)\n",
@@ -156,7 +155,7 @@ impl Diff {
             "revision": revision,
             "base_cells": self.base_cells,
             "cell_count": self.current_cells,
-            "matched_by": if self.matched_by_id { "id" } else { "index" },
+            "matched_by": self.matched_by,
             "changed_count": self.changed.len(),
             "added_count": self.added.len(),
             "removed_count": self.removed.len(),
@@ -176,7 +175,7 @@ impl Diff {
             "\nchanged since the first read in this session ({base_revision} -> {revision}): {}\n",
             self.counts()
         );
-        if !self.matched_by_id {
+        if self.matched_by == "index" {
             out.push_str(
                 "matching: index (the file has cells without a stable id/name; a move appears \
                  as changes)\n",
@@ -232,7 +231,7 @@ impl Diff {
             "base": "initial",
             "base_revision": base_revision,
             "revision": revision,
-            "matched_by": if self.matched_by_id { "id" } else { "index" },
+            "matched_by": self.matched_by,
             "changed_count": self.changed.len(),
             "added_count": self.added.len(),
             "removed_count": self.removed.len(),
@@ -299,6 +298,20 @@ fn write_source(out: &mut String, source: &str) {
 pub(crate) fn compare(base: &AnyNotebook, current: &AnyNotebook) -> Diff {
     let base_cells = base.cells();
     let current_cells = current.cells();
+    // The stable reference kind this format uses: Jupyter ids or marimo
+    // names. A notebook with neither (or a mixed one) is index-matched.
+    let reference_kind = current_cells
+        .iter()
+        .find_map(|cell| {
+            if cell.id().is_some() {
+                Some("id")
+            } else if cell.marimo_name().is_some() {
+                Some("name")
+            } else {
+                None
+            }
+        })
+        .unwrap_or("index");
     let mut used = vec![false; base_cells.len()];
     let mut mapping: Vec<Option<usize>> = vec![None; current_cells.len()];
     // Stable references first: a move keeps its identity, so it is not
@@ -322,7 +335,7 @@ pub(crate) fn compare(base: &AnyNotebook, current: &AnyNotebook) -> Diff {
     // order across a source edit, so the same index is the best available
     // match. Only cells with no stable reference on either side are paired:
     // pairing a removed id with an added one would hide both changes.
-    let mut matched_by_id = true;
+    let mut used_index = false;
     for (position, slot) in mapping.iter_mut().enumerate() {
         let current_cell = &current_cells[position];
         if current_cell.stable_ref().is_some() {
@@ -330,7 +343,7 @@ pub(crate) fn compare(base: &AnyNotebook, current: &AnyNotebook) -> Diff {
             // the rest of the notebook was still matched by identity.
             continue;
         }
-        matched_by_id = false;
+        used_index = true;
         if slot.is_none()
             && position < base_cells.len()
             && !used[position]
@@ -382,7 +395,7 @@ pub(crate) fn compare(base: &AnyNotebook, current: &AnyNotebook) -> Diff {
         unchanged,
         base_cells: base_cells.len(),
         current_cells: current_cells.len(),
-        matched_by_id,
+        matched_by: if used_index { "index" } else { reference_kind },
     }
 }
 

@@ -112,6 +112,71 @@ fn a_parameter_annotation_counts_as_an_outside_reference() {
 }
 
 #[test]
+fn an_augmented_assignment_target_is_an_outside_reference() {
+    let dir = temp_dir("move-refs-augassign");
+    let path = dir.join("nb.ipynb");
+    let mut server = Server::start(BIN, &[]);
+    let revision = create(&path, &["count = 0\n", "count += 1\n", "x = 1\n"]);
+    let (err, text, sc) = server.call(
+        "cell_move",
+        json!({"path": path, "from": 0, "to": 2, "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["outside_references"]["sites"][0]["cell"], 0, "{text}");
+    assert_eq!(
+        sc["outside_references"]["sites"][0]["name"], "count",
+        "{text}"
+    );
+}
+
+#[test]
+fn a_deleted_binding_is_an_outside_reference() {
+    let dir = temp_dir("move-refs-del");
+    let path = dir.join("nb.ipynb");
+    let mut server = Server::start(BIN, &[]);
+    let revision = create(&path, &["value = 1\n", "del value\n", "x = 1\n"]);
+    let (err, text, sc) = server.call(
+        "cell_move",
+        json!({"path": path, "from": 0, "to": 2, "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["outside_references"]["sites"][0]["cell"], 0, "{text}");
+    assert_eq!(
+        sc["outside_references"]["sites"][0]["name"], "value",
+        "{text}"
+    );
+}
+
+/// Known heuristic limit: the scan records module-level bindings and Name
+/// loads but does not model function parameter scope, so a parameter that
+/// shadows a moved name still warns. Pinned so a future scope-aware scan
+/// changes this deliberately.
+#[test]
+fn a_function_parameter_shadow_still_warns() {
+    let dir = temp_dir("move-refs-shadow");
+    let path = dir.join("nb.ipynb");
+    let mut server = Server::start(BIN, &[]);
+    let revision = create(
+        &path,
+        &[
+            "value = 1\n",
+            "def use(value):\n    return value + 1\n",
+            "x = 1\n",
+        ],
+    );
+    let (err, text, sc) = server.call(
+        "cell_move",
+        json!({"path": path, "from": 0, "to": 2, "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["outside_references"]["sites"][0]["cell"], 0, "{text}");
+    assert_eq!(
+        sc["outside_references"]["sites"][0]["name"], "value",
+        "{text}"
+    );
+}
+
+#[test]
 fn a_no_op_move_is_quiet() {
     let dir = temp_dir("move-refs-noop");
     let path = dir.join("nb.ipynb");

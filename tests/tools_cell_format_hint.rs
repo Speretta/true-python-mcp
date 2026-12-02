@@ -67,6 +67,47 @@ fn a_cell_edit_that_leaves_unformatted_code_gets_the_note() {
 }
 
 #[test]
+fn an_unchanged_write_has_no_format_note() {
+    let dir = temp_dir("format-hint-unchanged");
+    let path = dir.join("nb.ipynb");
+    let mut server = Server::start(BIN, &[]);
+    let (err, text, _) = server.call(
+        "notebook_create",
+        json!({"path": path, "cells": [{"cell_type": "code", "source": "x = 1\n"}]}),
+    );
+    assert!(!err, "{text}");
+    let revision = revision_of(&text);
+
+    // First write changes the source and is not a formatter fixed point.
+    let (err, text, sc) = server.call(
+        "cell_set_source",
+        json!({"path": path, "cell": 0, "source": "x = 1+1\n",
+               "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["format_hint"]["cell"], 0, "{text}");
+    let revision = sc["revision"].as_str().must().to_string();
+
+    // Repeating the same source changes nothing: no hint, same revision.
+    let (err, text, sc) = server.call(
+        "cell_set_source",
+        json!({"path": path, "cell": 0, "source": "x = 1+1\n",
+               "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert!(sc.get("format_hint").is_none(), "{text}");
+    assert_eq!(sc["revision"], revision.as_str(), "{text}");
+
+    // Markdown parity: the unchanged write carries no note either.
+    let (err, text, _) = server.call(
+        "cell_set_source",
+        json!({"path": path, "cell": 0, "source": "x = 1+1\n", "revision": revision}),
+    );
+    assert!(!err, "{text}");
+    assert!(!text.contains("format note"), "{text}");
+}
+
+#[test]
 fn a_formatted_write_and_a_markdown_write_are_quiet() {
     let dir = temp_dir("format-hint-quiet");
     let path = dir.join("nb.ipynb");

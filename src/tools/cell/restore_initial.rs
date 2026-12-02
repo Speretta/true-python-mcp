@@ -17,6 +17,28 @@ use crate::tools::{Snapshots, mutation_result, with_notebook_if_changed};
 use super::request::resolve_index;
 use super::{CellSetSourceArgs, preview_line};
 
+/// Which reference matched the current cell to the initial snapshot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MatchedBy {
+    Id,
+    Name,
+    Index,
+}
+
+impl MatchedBy {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Id => "id",
+            Self::Name => "name",
+            Self::Index => "index",
+        }
+    }
+
+    fn is_index(self) -> bool {
+        matches!(self, Self::Index)
+    }
+}
+
 /// The restore body. `with_notebook_if_changed` verifies the caller's
 /// revision, and an already-matching cell skips the write entirely.
 pub(super) fn run(
@@ -42,13 +64,19 @@ pub(super) fn run(
     };
     let base_notebook =
         notebook::open(&base.content).map_err(|message| Error::parse(&args.path, message))?;
-    let ((index, cell_type, previous, restored, matched_by_index, exact), new_revision) =
+    let ((index, cell_type, previous, restored, matched_by, exact), new_revision) =
         with_notebook_if_changed(&args.path, &args.revision, |notebook| {
             let index = resolve_index(notebook.cells(), &args.cell)?;
             let current_count = notebook.cells().len();
             let base_count = base_notebook.cells().len();
-            let reference = notebook.cells()[index].stable_ref().map(str::to_string);
-            let (base_index, matched_by_index) = match reference.as_deref() {
+            let current = &notebook.cells()[index];
+            let reference = current.stable_ref().map(str::to_string);
+            let reference_kind = if current.id().is_some() {
+                MatchedBy::Id
+            } else {
+                MatchedBy::Name
+            };
+            let (base_index, matched_by) = match reference.as_deref() {
                 Some(reference) => (
                     base_notebook
                         .cells()
@@ -61,9 +89,9 @@ pub(super) fn run(
                                  read. Nothing was written"
                             ))
                         })?,
-                    false,
+                    reference_kind,
                 ),
-                None if current_count == base_count => (index, true),
+                None if current_count == base_count => (index, MatchedBy::Index),
                 None => {
                     return Err(Error::invalid_input(format!(
                         "cell {index} has no stable id or name and the notebook has \
@@ -77,7 +105,7 @@ pub(super) fn run(
             if restored == previous {
                 let cell_type = notebook.cells()[index].cell_type.clone();
                 return Ok((
-                    (index, cell_type, previous, restored, matched_by_index, true),
+                    (index, cell_type, previous, restored, matched_by, true),
                     false,
                 ));
             }
@@ -86,7 +114,7 @@ pub(super) fn run(
             let cell_type = notebook.cells()[index].cell_type.clone();
             let exact = stored == restored;
             Ok((
-                (index, cell_type, previous, stored, matched_by_index, exact),
+                (index, cell_type, previous, stored, matched_by, exact),
                 true,
             ))
         })?;
@@ -118,7 +146,7 @@ pub(super) fn run(
                 "\nrestored from: initial · revision {base_revision}\nbytes: {bytes_before} -> \
                  {bytes_after}"
             ));
-            if matched_by_index {
+            if matched_by.is_index() {
                 rendered.push_str(
                     "\nmatched by: index (the initial snapshot has no id or name for this cell; \
                      a move may have changed which cell is restored)",
@@ -146,7 +174,7 @@ pub(super) fn run(
                 "trailing_newline_before": trailing_newline_before,
                 "trailing_newline_after": trailing_newline_after,
                 "exact_bytes": exact,
-                "matched_by": if matched_by_index { "index" } else { "id" },
+                "matched_by": matched_by.label(),
                 "first_line": first_line,
                 "last_line": last_line,
                 "source": restored,

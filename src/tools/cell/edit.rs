@@ -223,7 +223,12 @@ impl Tpmcp {
             };
             let first_line = preview_line(source.lines().next());
             let last_line = preview_line(source.lines().last());
-            let hint = format_hint::check(&args.path, index, &cell_type, &source);
+            // An unchanged source must not carry a format note: no write
+            // changed the cell, and the caller already saw the source.
+            let changed = previous != source;
+            let hint = changed
+                .then(|| format_hint::check(&args.path, index, &cell_type, &source))
+                .flatten();
             let preview = Cell::from_text(cell_type, &source);
             Ok(mutation_result(
                 args.format,

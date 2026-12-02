@@ -87,6 +87,94 @@ fn diff_reports_changes_against_the_first_and_last_read() {
 }
 
 #[test]
+fn an_intermediate_read_revision_is_refused() {
+    let dir = temp_dir("session-diff-intermediate");
+    let path = dir.join("nb.ipynb");
+    let mut server = Server::start(BIN, &[]);
+    let revision = create_notebook(&mut server, &path);
+    let (err, text, _) = server.call("notebook_read", json!({"path": path}));
+    assert!(!err, "{text}");
+
+    // rev2: recorded as the last read.
+    let (err, text, sc) = server.call(
+        "cell_set_source",
+        json!({"path": path, "cell": 0, "source": "x = 2\n",
+               "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    let intermediate = sc["revision"].as_str().must().to_string();
+    let (err, text, _) = server.call("notebook_read", json!({"path": path}));
+    assert!(!err, "{text}");
+
+    // rev3: the last read now; rev2 is no longer retained.
+    let (err, text, sc) = server.call(
+        "cell_set_source",
+        json!({"path": path, "cell": 0, "source": "x = 3\n",
+               "revision": intermediate, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    let revision = sc["revision"].as_str().must().to_string();
+    let (err, text, _) = server.call("notebook_read", json!({"path": path}));
+    assert!(!err, "{text}");
+
+    let (err, text, _) = server.call(
+        "notebook_read",
+        json!({"path": path, "detail": "diff", "base": intermediate, "format": "json"}),
+    );
+    assert!(err, "an intermediate revision must be refused: {text}");
+    assert!(
+        text.contains("initial or most recent read revision"),
+        "{text}"
+    );
+    assert!(
+        text.contains("intermediate revisions are not retained"),
+        "{text}"
+    );
+
+    // The current revision is still a valid empty baseline.
+    let (err, text, empty) = server.call(
+        "notebook_read",
+        json!({"path": path, "detail": "diff", "base": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(empty["changed_count"], 0, "{text}");
+}
+
+#[test]
+fn an_id_less_diff_reports_index_matching() {
+    let dir = temp_dir("session-diff-noids");
+    let path = dir.join("nb.ipynb");
+    std::fs::write(
+        &path,
+        serde_json::to_string(&json!({
+            "cells": [
+                {"cell_type": "code", "metadata": {}, "outputs": [], "source": ["x = 1\n"]},
+                {"cell_type": "code", "metadata": {}, "outputs": [], "source": ["y = 2\n"]}
+            ],
+            "metadata": {}, "nbformat": 4, "nbformat_minor": 4
+        }))
+        .must(),
+    )
+    .must();
+    let mut server = Server::start(BIN, &[]);
+    let (err, text, read) = server.call("notebook_read", json!({"path": path, "format": "json"}));
+    assert!(!err, "{text}");
+    let revision = read["revision"].as_str().must().to_string();
+    let (err, text, _) = server.call(
+        "cell_set_source",
+        json!({"path": path, "cell": 0, "source": "x = 10\n",
+               "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    let (err, text, diff) = server.call(
+        "notebook_read",
+        json!({"path": path, "detail": "diff", "base": "initial", "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(diff["matched_by"], "index", "{text}");
+}
+
+#[test]
 fn diff_without_a_recorded_baseline_is_an_error() {
     let dir = temp_dir("session-diff-missing");
     let path = dir.join("nb.ipynb");
