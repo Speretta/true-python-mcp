@@ -11,6 +11,7 @@ use crate::notebook::Notebook;
 use crate::server::Tpmcp;
 use crate::tools::{blocking, mutation_result, with_notebook};
 
+use super::references;
 use super::request::{resolve_index, resolve_indices};
 use super::{CellDuplicateArgs, CellInsertArgs, CellMoveArgs};
 
@@ -174,7 +175,7 @@ impl Tpmcp {
         Parameters(args): Parameters<CellMoveArgs>,
     ) -> Result<CallToolResult, Error> {
         blocking(move || {
-            let ((moved, dest), new_revision) =
+            let ((moved, dest, outside), new_revision) =
                 with_notebook(&args.path, &args.revision, |notebook| {
                     let indices = match (&args.from, &args.cells) {
                         (Some(from), None) => vec![resolve_index(notebook.cells(), from)?],
@@ -244,7 +245,15 @@ impl Tpmcp {
                         }
                     };
                     notebook.move_cells(&indices, dest)?;
-                    Ok((indices, dest))
+                    // A move that changes the order can separate a definition
+                    // from a use that stayed behind; name the outside sites so
+                    // the caller can decide whether the block is complete.
+                    let outside = if indices.first() == Some(&dest) {
+                        Vec::new()
+                    } else {
+                        references::outside_references(notebook, dest, indices.len())
+                    };
+                    Ok((indices, dest, outside))
                 })?;
             let count = moved.len();
             let last = dest + count - 1;
@@ -253,21 +262,36 @@ impl Tpmcp {
             } else {
                 format!("moved {count} cells to indexes {dest}..={last} (0-based)")
             };
+            let note = outside_reference_note(dest, count, &outside);
             Ok(mutation_result(
                 args.format,
                 summary,
                 &args.path,
                 &new_revision,
-                || None,
+                || note.clone(),
                 || {
                     let cells: Vec<usize> = (dest..=last).collect();
-                    json!({
+                    let mut value = json!({
                         "from": moved,
                         "to": dest,
                         "cells": cells,
                         "range": [dest, last],
                         "count": count,
-                    })
+                    });
+                    if !outside.is_empty() {
+                        let sites: Vec<serde_json::Value> = outside
+                            .iter()
+                            .map(|reference| {
+                                json!({
+                                    "cell": reference.cell,
+                                    "line": reference.line,
+                                    "name": reference.name,
+                                })
+                            })
+                            .collect();
+                        value["outside_references"] = json!({"moved": cells, "sites": sites});
+                    }
+                    value
                 },
             ))
         })
@@ -366,4 +390,44 @@ impl Tpmcp {
         })
         .await
     }
+}
+
+/// The move answer's advisory note when a definition moved away from a use
+/// that stayed behind. One site reads as a sentence; several list each site,
+/// capped so one heavily shared name cannot flood the answer.
+fn outside_reference_note(
+    dest: usize,
+    count: usize,
+    outside: &[references::Reference],
+) -> Option<String> {
+    const MAX_SITES: usize = 8;
+    let first = outside.first()?;
+    let block = if count == 1 {
+        format!("cell {dest}")
+    } else {
+        format!("cells {dest}-{}", dest + count - 1)
+    };
+    if outside.len() == 1 {
+        return Some(format!(
+            "outside reference: moved {block}; cell {} line {} references `{}`",
+            first.cell, first.line, first.name
+        ));
+    }
+    let mut lines: Vec<String> = outside
+        .iter()
+        .take(MAX_SITES)
+        .map(|reference| {
+            format!(
+                "- cell {} line {} references `{}`",
+                reference.cell, reference.line, reference.name
+            )
+        })
+        .collect();
+    if outside.len() > MAX_SITES {
+        lines.push(format!("- ... and {} more", outside.len() - MAX_SITES));
+    }
+    Some(format!(
+        "outside reference: moved {block}; remaining code references names defined in the block:\n{}",
+        lines.join("\n")
+    ))
 }
