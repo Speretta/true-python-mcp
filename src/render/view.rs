@@ -220,14 +220,14 @@ fn write_source_block(
     let _ = writeln!(out, "{fence}{language}");
     let shown = match detail {
         Detail::Full => lines.len(),
-        Detail::Brief | Detail::Outline => lines.len().min(BRIEF_SOURCE_LINES),
+        Detail::Brief | Detail::Outline | Detail::Diff => lines.len().min(BRIEF_SOURCE_LINES),
     };
     for (number, line) in lines.iter().take(shown).enumerate() {
         match detail {
             Detail::Full => {
                 let _ = writeln!(out, "{:>4} | {line}", number + 1);
             }
-            Detail::Brief | Detail::Outline => {
+            Detail::Brief | Detail::Outline | Detail::Diff => {
                 let _ = writeln!(out, "{line}");
             }
         }
@@ -381,6 +381,9 @@ fn cell_json(index: usize, cell: &Cell, with_outputs: WithOutputs) -> Value {
         "name": cell.marimo_name(),
         "execution_count": cell.raw_execution_count(),
         "line_count": line_count,
+        "source_bytes": source.len(),
+        "ends_with_newline": source.ends_with('\n'),
+        "eol": eol_label(&source),
         "source": source,
     });
     // Outputs render for code cells only; `None` never reaches the JSON.
@@ -395,6 +398,29 @@ fn cell_json(index: usize, cell: &Cell, with_outputs: WithOutputs) -> Value {
         _ => {}
     }
     value
+}
+
+/// The source's line-ending shape: `none` for a source without a newline,
+/// `crlf` when every newline is preceded by CR, `lf` when none is, and
+/// `mixed` otherwise. One small string a caller can branch on instead of
+/// re-deriving from the bytes.
+fn eol_label(text: &str) -> &'static str {
+    let newlines = text.bytes().filter(|byte| *byte == b'\n').count();
+    if newlines == 0 {
+        return "none";
+    }
+    let crlf = text
+        .as_bytes()
+        .windows(2)
+        .filter(|pair| *pair == b"\r\n")
+        .count();
+    if crlf == newlines {
+        "crlf"
+    } else if crlf == 0 {
+        "lf"
+    } else {
+        "mixed"
+    }
 }
 
 /// Number of lines [`crate::fs::logical_lines`] would yield, in one byte

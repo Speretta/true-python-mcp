@@ -18,11 +18,14 @@ use crate::tools::{
 pub struct NotebookReadArgs {
     /// Path to the notebook file (.ipynb or marimo .py).
     pub path: PathBuf,
-    /// "brief" (default) truncates long cells; "full" numbers source lines
-    /// (needed for cell_set_source ranges) and renders outputs fully;
-    /// "outline" lists cells without bodies.
+    /// "brief" (default) truncates; "full" numbers source lines and renders
+    /// outputs fully; "outline" lists cells; "diff" compares sources with a
+    /// baseline (see `base`).
     #[serde(default)]
     pub detail: Detail,
+    /// Baseline for detail=diff: "initial" (default), "last_read", or a
+    /// recorded revision.
+    pub base: Option<String>,
     /// "none", "summary" (default) or "full" output rendering.
     #[serde(default)]
     pub with_outputs: WithOutputs,
@@ -40,8 +43,8 @@ pub struct NotebookReadArgs {
     #[schemars(with = "Option<IndexSchema>")]
     pub output_limit: Option<usize>,
     /// Validation to attach: "none" (default), "check", or "check+lint".
-    /// Findings carry 0-based cell indexes. If ruff cannot lint, the read still
-    /// succeeds and reports the reason instead of failing.
+    /// Findings carry 0-based cell indexes; a ruff failure is reported, not
+    /// fatal.
     #[serde(default)]
     pub diagnostics: DiagnosticsLevel,
     /// "markdown" (default) or "json".

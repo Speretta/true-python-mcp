@@ -19,6 +19,7 @@ mod format_hint;
 mod references;
 mod request;
 mod restore;
+mod restore_initial;
 mod structure;
 
 pub(crate) use request::resolve_indices;

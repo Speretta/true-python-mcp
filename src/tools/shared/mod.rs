@@ -5,6 +5,7 @@ mod args;
 mod edit;
 mod io;
 mod shape;
+mod snapshots;
 
 pub use args::CellType;
 pub(crate) use args::{
@@ -24,3 +25,4 @@ pub(crate) use shape::{
     JsonArraySchema, JsonNullableObjectSchema, JsonShape, deserialize_opt_json_or_string,
     deserialize_opt_json_or_string_null_as_none, excerpt,
 };
+pub(crate) use snapshots::Snapshots;

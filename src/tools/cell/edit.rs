@@ -124,9 +124,10 @@ impl Tpmcp {
         description = "Set one cell's source: the whole cell, or the 1-based inclusive range \
                        start_line..=end_line (notebook_read detail=full shows line numbers). A \
                        range that covers the entire cell body is a whole-cell replacement; a \
-                       partial range is a literal patch. Provide the source inline or via \
-                       source_file to stream a large payload from disk. Returns the new cell \
-                       source and revision; outputs and metadata are preserved. Address by 0-based index, \
+                       partial range is a literal patch. Provide source inline or via \
+                       source_file; restore_initial=true restores the exact first-read bytes \
+                       (mutually exclusive with source). Returns the new cell source and \
+                       revision; outputs and metadata are preserved. Address by 0-based index, \
                        Jupyter id or marimo name; \"2\" falls back to an index. Markdown cells \
                        take raw Markdown text: choose the markdown cell type and pass the text. \
                        Do not write `mo.md(...)`; tpmcp adds the wrapper. For a computed value, \
@@ -143,7 +144,11 @@ impl Tpmcp {
         &self,
         Parameters(args): Parameters<CellSetSourceArgs>,
     ) -> Result<CallToolResult, Error> {
+        let snapshots = self.snapshots();
         blocking(move || {
+            if args.restore_initial {
+                return super::restore_initial::run(&args, &snapshots);
+            }
             let incoming = resolve_text_or_file(
                 args.source,
                 args.source_file.as_deref(),

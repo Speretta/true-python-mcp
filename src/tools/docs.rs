@@ -56,13 +56,12 @@ impl Tpmcp {
     #[tool(
         title = "Python Docs",
         description = "Resolve a dotted Python symbol (json.dumps, typing.Any, print) to its \
-                       kind, signature, parameters, return type and docstring, using Astral's \
-                       ty (compiled in, no interpreter, no subprocess). The first segment is an \
-                       import or builtin; the rest are walked as attributes. Pass path to anchor \
-                       the search root (.py/.ipynb file or directory) and python to pin an \
-                       interpreter or virtual environment; omit both for the current directory \
-                       and auto-discovery. The answer records the resolution hops and whether \
-                       the symbol was unique, overloaded or ambiguous. Read-only. Example: \
+                       kind, signature, parameters, return type and docstring, using Astral's ty \
+                       (compiled in). The first segment is an import or builtin; the rest are \
+                       walked as attributes. Pass path to anchor the search root and python to \
+                       pin an interpreter or venv; omit both for the current directory and \
+                       auto-discovery. The answer records resolution hops and whether the symbol \
+                       was unique, overloaded or ambiguous. Read-only. Example: \
                        {\"symbol\": \"json.dumps\"}.",
         annotations(
             read_only_hint = true,
@@ -96,10 +95,10 @@ impl Tpmcp {
         title = "Python Module Members",
         description = "Enumerate a module's members (json, pathlib, numpy) with each member's \
                        kind, one-line signature and one-line docstring, using Astral's ty \
-                       (compiled in, no interpreter, no subprocess). Ordered by ty's convention \
-                       (public names, then dunder, then single-underscore) and lexicographically; \
-                       capped for huge packages with an explicit truncated flag. path and python \
-                       match py_docs. Read-only. Example: {\"module\": \"json\"}.",
+                       (compiled in). Ordered by ty's convention (public names, then dunder, then \
+                       single-underscore) and lexicographically; capped for huge packages with \
+                       an explicit truncated flag. path and python match py_docs. Read-only. \
+                       Example: {\"module\": \"json\"}.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

@@ -15,33 +15,32 @@ use serde_json::json;
 use crate::error::Error;
 use crate::fs;
 use crate::notebook::{self, Format as NotebookFormat, Notebook};
-use crate::render::{self, Window};
+use crate::render;
 use crate::server::Tpmcp;
 use crate::tools::{blocking, mutation_result, read_notebook, respond};
 
 mod args;
+pub(crate) mod diff;
 mod read;
 
 pub use args::{
     DiagnosticsLevel, NewCell, NotebookCreateArgs, NotebookReadArgs, NotebookSearchArgs,
     SearchScope,
 };
-use read::{ReadView, run_validation};
 
 #[tool_router(router = notebook_router, vis = "pub")]
 impl Tpmcp {
     #[tool(
         title = "Read Notebook",
-        description = "Read a notebook (Jupyter .ipynb or marimo .py) as indexed, \
-                       token-efficient markdown or JSON. detail=outline lists each cell \
-                       without its body; notebook_search filters cells by content or failure, \
-                       and diagnostics attaches \
-                       validation and lint findings. start/limit page through cells. Returns \
-                       the revision required by \
-                       all mutating tools. Never read notebooks as raw JSON or Python. A file \
-                       that is not a notebook (a .md export, a corrupt .ipynb, any readable \
-                       text) comes back as raw numbered lines under a fallback marker; there \
-                       start/limit page through lines. Example: \
+        description = "Read a notebook (Jupyter .ipynb or marimo .py) as indexed markdown or \
+                       JSON. detail=outline lists cells without bodies; detail=diff compares \
+                       sources with a recorded baseline (base=initial, last_read, or a revision) \
+                       and reports changed/added/removed cells; diagnostics attaches validation \
+                       and lint findings. start/limit page through cells. Returns the revision \
+                       required by all mutating tools. Never read notebooks as raw JSON or \
+                       Python. A non-notebook (.md export, corrupt .ipynb, any readable text) \
+                       comes back as raw numbered lines under a fallback marker; there \
+                       start/limit page lines. Example: \
                        {\"path\": \"nb.ipynb\", \"detail\": \"outline\"}.",
         annotations(
             read_only_hint = true,
@@ -54,6 +53,7 @@ impl Tpmcp {
         &self,
         Parameters(args): Parameters<NotebookReadArgs>,
     ) -> Result<CallToolResult, Error> {
+        let snapshots = self.snapshots();
         blocking(move || {
             // A file that is not a notebook is not a read failure: `.md`
             // exports and corrupt `.ipynb` files come back as raw text under
@@ -74,20 +74,7 @@ impl Tpmcp {
                     );
                 }
             };
-            let fs::Snapshot { content, revision } = snapshot;
-            let path = args.path.display().to_string();
-            let validation = run_validation(&args, &notebook, content, &revision);
-            let view = ReadView {
-                path: &path,
-                revision: &revision,
-                notebook: &notebook,
-                detail: args.detail,
-                with_outputs: args.with_outputs,
-                window: Window::resolve(notebook.cells().len(), args.start, args.limit),
-                output_limit: args.output_limit,
-                validation: validation.as_ref(),
-            };
-            Ok(respond(args.format, || view.markdown(), || view.json()))
+            read::read_response(&args, snapshot, notebook, snapshots)
         })
         .await
     }
@@ -173,16 +160,14 @@ impl Tpmcp {
 
     #[tool(
         title = "Create or Convert Notebook",
-        description = "Create a notebook, or convert one via from_path (.ipynb to marimo \
-                       .py, or either to markdown). The extension picks the format \
-                       (.ipynb Jupyter nbformat 4.5, .py marimo, .md markdown export); \
-                       notebook_format overrides Jupyter/marimo. Fails if the file exists; \
-                       use the cell tools to modify an existing notebook. A fresh \
-                       marimo file with no cells is flagged as broken; seed at least one cell. \
-                       Conversions never drop content silently; unconvertible cells are kept \
-                       and reported as per-cell warnings. With source_revision and from_path, a \
-                       same-format notebook moves byte-for-byte: the target must equal \
-                       the source revision, and only then is the source deleted; a \
+        description = "Create a notebook or convert one via from_path (.ipynb to marimo .py or \
+                       markdown). The extension picks the format (Jupyter nbformat 4.5, marimo, \
+                       or .md export); notebook_format overrides it. Fails if the file exists; \
+                       use the cell tools to modify one. A fresh marimo file with no cells is \
+                       flagged as broken; seed at least one cell. Conversions never drop content \
+                       silently: unconvertible cells are kept and reported as warnings. With \
+                       source_revision and from_path, a same-format notebook moves \
+                       byte-for-byte (the target must equal the source revision); a \
                        different-format conversion keeps the source. Example: \
                        {\"path\": \"app.py\", \"cells\": [{\"cell_type\": \"code\", \"source\": \
                        \"x = 1\"}]}.",

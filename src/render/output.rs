@@ -171,7 +171,7 @@ fn truncate(text: &str, detail: Detail, output_limit: Option<usize>) -> String {
             text.len()
         ),
         // Outline never renders output payloads; group it with brief.
-        Detail::Brief | Detail::Outline => {
+        Detail::Brief | Detail::Outline | Detail::Diff => {
             let lines: Vec<&str> = text.lines().collect();
             let shown = lines.len().min(10);
             let mut out = lines[..shown].join("\n");

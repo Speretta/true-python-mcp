@@ -26,17 +26,17 @@ const RETRY_DUPLICATES: &str = "warning: a repeat of this restore inserts a seco
 impl Tpmcp {
     #[tool(
         title = "Restore Deleted Cell",
-        description = "Restore a cell deleted by cell_delete: pass exactly one deleted-array entry \
-                       unchanged. Restoring an already-present cell is a no-op (nothing written); an \
-                       id taken by another cell reports taken_id and no-ops when an identical cell \
-                       exists, else inserts a copy under a fresh id; a payload without extra restores \
-                       empty outputs/metadata. Jupyter keeps source, metadata, outputs, \
-                       execution_count and attachments; a free id is reused. marimo \
-                       rebuilds an app code or markdown cell under its name: identical content is \
-                       the same no-op, otherwise the name is refused, as is a block cell. A \
-                       retried restore duplicates when no id matches; it warns. Inserts \
-                       at index (0-based; default recorded, clamped). Returns the new \
-                       revision. Example: {\"cell\": <one deleted entry>, \"index\": 2}.",
+        description = "Restore a cell deleted by cell_delete: pass exactly one deleted-array \
+                       entry unchanged. An already-present cell is a no-op (nothing written); a \
+                       taken id reports taken_id and no-ops for identical content, else inserts a \
+                       copy under a fresh id; a payload without extra restores empty \
+                       outputs/metadata. Jupyter keeps source, metadata, outputs, \
+                       execution_count, attachments; a free id is reused. marimo rebuilds an app \
+                       code/markdown cell under its name: identical content is the same no-op; a \
+                       different one or a block cell is refused. A retried restore duplicates \
+                       when no id matches; it warns. Inserts at index (0-based; default recorded, \
+                       clamped). Returns the new revision. Example: {\"cell\": <one deleted \
+                       entry>, \"index\": 2}.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,

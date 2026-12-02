@@ -39,15 +39,14 @@ impl Tpmcp {
         title = "Type Check",
         description = "Type-check a .py/.pyi file or .ipynb notebook with Astral's ty (compiled \
                        in, no interpreter, no subprocess), against annotations, imports and the \
-                       standard library. Pass python to pin an interpreter or virtual \
-                       environment; omit to auto-discover (VIRTUAL_ENV, CONDA_PREFIX, a \
-                       .venv/venv ancestor walk, then the system Python). Notebook diagnostics \
-                       carry a 0-based cell index and a cell-relative line. marimo .py files are \
-                       checked as plain Python, so cross-cell types are not statically visible. \
-                       Per-rule severities come from ty.toml [rules] or pyproject.toml \
-                       [tool.ty.rules]; the response names the config that applied and anything \
-                       in it tpmcp did not honor. Read-only; reports the current revision. \
-                       Example: {\"path\": \"app.py\"}.",
+                       standard library. Pass python to pin an interpreter or venv; omit to \
+                       auto-discover (VIRTUAL_ENV, CONDA_PREFIX, .venv/venv ancestor walk, system \
+                       Python). Notebook diagnostics carry a 0-based cell index and a \
+                       cell-relative line. marimo .py files are checked as plain Python; \
+                       cross-cell types are not statically visible. Per-rule severities come from \
+                       ty.toml [rules] or pyproject.toml [tool.ty.rules]; the response names the \
+                       config that applied and anything unhonored. Read-only; reports the current \
+                       revision. Example: {\"path\": \"app.py\"}.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,

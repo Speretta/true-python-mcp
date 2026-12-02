@@ -9,10 +9,10 @@ use serde_json::{Value, json};
 use super::{DiagnosticsLevel, NotebookReadArgs};
 use crate::error::Error;
 use crate::fs;
-use crate::notebook::{AnyNotebook, Finding, Notebook};
+use crate::notebook::{self, AnyNotebook, Finding, Notebook};
 use crate::render::{self, Detail, Lint, Window, WithOutputs};
 use crate::ruff::{self, SafeFixes};
-use crate::tools::respond;
+use crate::tools::{Snapshots, respond};
 
 /// How many raw-text lines the fallback view renders by default, matching
 /// `py_read`'s rendering cap.
@@ -66,6 +66,72 @@ pub(super) struct ReadView<'a> {
     pub(super) window: Window,
     pub(super) output_limit: Option<usize>,
     pub(super) validation: Option<&'a Validation>,
+}
+
+/// The post-parse `notebook_read` pipeline: record the read, then render the
+/// requested detail. `detail=diff` resolves its baseline before the current
+/// read replaces the last-read snapshot.
+pub(super) fn read_response(
+    args: &NotebookReadArgs,
+    snapshot: fs::Snapshot,
+    notebook: AnyNotebook,
+    snapshots: Snapshots,
+) -> Result<CallToolResult, Error> {
+    if args.detail == Detail::Diff {
+        return diff_response(args, &snapshot, &notebook, &snapshots);
+    }
+    if args.base.is_some() {
+        return Err(Error::invalid_input(
+            "base applies only to detail=diff; omit it for brief, full or outline",
+        ));
+    }
+    snapshots.record(&args.path, &snapshot);
+    let fs::Snapshot { content, revision } = snapshot;
+    let path = args.path.display().to_string();
+    let validation = run_validation(args, &notebook, content, &revision);
+    let view = ReadView {
+        path: &path,
+        revision: &revision,
+        notebook: &notebook,
+        detail: args.detail,
+        with_outputs: args.with_outputs,
+        window: Window::resolve(notebook.cells().len(), args.start, args.limit),
+        output_limit: args.output_limit,
+        validation: validation.as_ref(),
+    };
+    Ok(respond(args.format, || view.markdown(), || view.json()))
+}
+
+/// `detail=diff`: compare the cached baseline with the bytes just read.
+fn diff_response(
+    args: &NotebookReadArgs,
+    snapshot: &fs::Snapshot,
+    notebook: &AnyNotebook,
+    snapshots: &Snapshots,
+) -> Result<CallToolResult, Error> {
+    let base_key = args.base.as_deref().unwrap_or("initial");
+    let Some(base) = snapshots.resolve(&args.path, base_key) else {
+        return Err(Error::invalid_input(format!(
+            "detail=diff needs a snapshot of {} recorded in this session, but base \
+             {base_key:?} was not found. Read the notebook first with notebook_read: the \
+             first read records the initial baseline and the last read records the \
+             last-read baseline. Accepted bases: initial, last_read, or a revision a read \
+             returned",
+            args.path.display()
+        )));
+    };
+    // Resolve first, then record: base=last_read means the state before this
+    // read, not the bytes being compared.
+    snapshots.record(&args.path, snapshot);
+    let base_notebook =
+        notebook::open(&base.content).map_err(|message| Error::parse(&args.path, message))?;
+    let diff = super::diff::compare(&base_notebook, notebook);
+    let path = args.path.display().to_string();
+    Ok(respond(
+        args.format,
+        || diff.markdown(&path, base_key, &base.revision, &snapshot.revision),
+        || diff.json(&path, base_key, &base.revision, &snapshot.revision),
+    ))
 }
 
 impl ReadView<'_> {

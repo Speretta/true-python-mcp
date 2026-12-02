@@ -5,7 +5,7 @@ use rmcp::{
     tool_handler,
 };
 
-use crate::tools::OnStale;
+use crate::tools::{OnStale, Snapshots};
 
 /// Which optional tool families the server exposes.
 ///
@@ -32,6 +32,9 @@ pub struct Tpmcp {
     /// How `cell_edit` treats a stale revision. Every other mutating tool
     /// keeps the exact-revision contract.
     on_stale: OnStale,
+    /// Process-lifetime first-read and last-read snapshots for
+    /// `notebook_read(detail=diff)` and `cell_set_source(restore_initial)`.
+    snapshots: Snapshots,
 }
 
 impl Tpmcp {
@@ -58,12 +61,18 @@ impl Tpmcp {
         Self {
             tool_router: router,
             on_stale,
+            snapshots: Snapshots::default(),
         }
     }
 
     /// The configured stale-revision policy for `cell_edit`.
     pub(crate) fn on_stale(&self) -> OnStale {
         self.on_stale
+    }
+
+    /// The process-lifetime snapshot cache, cloned into a blocking task.
+    pub(crate) fn snapshots(&self) -> Snapshots {
+        self.snapshots.clone()
     }
 }
 

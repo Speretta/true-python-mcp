@@ -63,6 +63,11 @@ pub struct CellSetSourceArgs {
     #[serde(default, deserialize_with = "deserialize_opt_index")]
     #[schemars(with = "Option<IndexSchema>")]
     pub end_line: Option<usize>,
+    /// Restore this cell's source exactly as it was at the first notebook_read
+    /// in this session. Mutually exclusive with source, source_file,
+    /// start_line and end_line.
+    #[serde(default)]
+    pub restore_initial: bool,
     /// Current revision (from a read or the last mutation).
     pub revision: String,
     /// "markdown" (default) or "json".
