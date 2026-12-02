@@ -15,6 +15,7 @@ use crate::tools::{
     replace_anchor, resolve_text_or_file, with_notebook,
 };
 
+use super::format_hint::{self, FormatHint};
 use super::request::{is_stable_ref, resolve_index};
 use super::{CellEditArgs, CellSetSourceArgs, preview_line};
 
@@ -28,6 +29,7 @@ struct EditOutcome {
     rebased: bool,
     already_applied: bool,
     anchor_status: &'static str,
+    format_hint: Option<FormatHint>,
 }
 
 #[tool_router(router = cell_edit_router, vis = "pub")]
@@ -65,6 +67,7 @@ impl Tpmcp {
                 rebased,
                 already_applied,
                 anchor_status,
+                format_hint,
             } = outcome;
             let summary = if already_applied {
                 format!("cell {index} already contains new_string (0-based); nothing was written")
@@ -77,22 +80,27 @@ impl Tpmcp {
                 &args.path,
                 &revision,
                 || {
-                    if already_applied {
-                        return Some(format!(
+                    let mut extra = if already_applied {
+                        format!(
                             "already applied: cell {index} (0-based) already contains \
                              new_string; the edit was not applied again"
-                        ));
-                    }
-                    if rebased {
-                        return Some(format!(
+                        )
+                    } else if rebased {
+                        format!(
                             "rebased: true (base {base_revision}, applied onto \
                              {previous_revision})\n\n```diff\n{diff}```"
-                        ));
+                        )
+                    } else {
+                        format!("```diff\n{diff}```")
+                    };
+                    if let Some(hint) = &format_hint {
+                        extra.push_str("\n\n");
+                        extra.push_str(&hint.markdown());
                     }
-                    Some(format!("```diff\n{diff}```"))
+                    Some(extra)
                 },
                 || {
-                    json!({
+                    let mut value = json!({
                         "cell": index,
                         "diff": diff.as_str(),
                         "rebased": rebased,
@@ -100,7 +108,11 @@ impl Tpmcp {
                         "previous_revision": previous_revision.as_str(),
                         "already_applied": already_applied,
                         "anchor_status": anchor_status,
-                    })
+                    });
+                    if let Some(hint) = &format_hint {
+                        value["format_hint"] = hint.json();
+                    }
+                    value
                 },
             ))
         })
@@ -204,6 +216,7 @@ impl Tpmcp {
             };
             let first_line = preview_line(source.lines().next());
             let last_line = preview_line(source.lines().last());
+            let hint = format_hint::check(&args.path, index, &cell_type, &source);
             let preview = Cell::from_text(cell_type, &source);
             Ok(mutation_result(
                 args.format,
@@ -222,10 +235,14 @@ impl Tpmcp {
                         "\nbytes: {previous_bytes} -> {new_bytes} ({line_count} line(s))"
                     ));
                     rendered.push_str(&trailing_note);
+                    if let Some(hint) = &hint {
+                        rendered.push_str("\n\n");
+                        rendered.push_str(&hint.markdown());
+                    }
                     Some(rendered)
                 },
                 || {
-                    json!({
+                    let mut value = json!({
                         "cell": index,
                         "line_count": line_count,
                         "old_bytes": previous_bytes,
@@ -237,7 +254,11 @@ impl Tpmcp {
                         "first_line": first_line,
                         "last_line": last_line,
                         "source": source.as_str(),
-                    })
+                    });
+                    if let Some(hint) = &hint {
+                        value["format_hint"] = hint.json();
+                    }
+                    value
                 },
             ))
         })
@@ -289,6 +310,7 @@ fn edit_one_cell(args: &CellEditArgs, on_stale: OnStale) -> Result<EditOutcome, 
                     rebased: false,
                     already_applied: true,
                     anchor_status: "not_found",
+                    format_hint: None,
                 });
             }
             return Err(Error::AnchorNotFound {
@@ -356,6 +378,10 @@ fn edit_one_cell(args: &CellEditArgs, on_stale: OnStale) -> Result<EditOutcome, 
         fs::record_stamp(&args.path, &read);
         fs::write(&args.path, &serialized)?
     };
+    let cell_type = notebook.cells()[index].cell_type.clone();
+    let hint = (revision != previous_revision)
+        .then(|| format_hint::check(&args.path, index, &cell_type, &stored))
+        .flatten();
     Ok(EditOutcome {
         index,
         diff,
@@ -365,5 +391,6 @@ fn edit_one_cell(args: &CellEditArgs, on_stale: OnStale) -> Result<EditOutcome, 
         rebased: !rev_ok,
         already_applied: false,
         anchor_status: "matched",
+        format_hint: hint,
     })
 }

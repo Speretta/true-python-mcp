@@ -15,6 +15,7 @@ use crate::server::Tpmcp;
 
 mod delete;
 mod edit;
+mod format_hint;
 mod references;
 mod request;
 mod restore;
