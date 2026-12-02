@@ -326,9 +326,8 @@ pub(crate) fn compare(base: &AnyNotebook, current: &AnyNotebook) -> Diff {
     for (position, slot) in mapping.iter_mut().enumerate() {
         let current_cell = &current_cells[position];
         if current_cell.stable_ref().is_some() {
-            if slot.is_none() {
-                matched_by_id = false;
-            }
+            // A stable ref either matched above or is a new cell; either way
+            // the rest of the notebook was still matched by identity.
             continue;
         }
         matched_by_id = false;

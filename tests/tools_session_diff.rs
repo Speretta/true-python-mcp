@@ -51,6 +51,7 @@ fn diff_reports_changes_against_the_first_and_last_read() {
     assert!(!err, "{text}");
     assert_eq!(diff["base"], "initial", "{text}");
     assert_eq!(diff["base_revision"], initial_revision.as_str(), "{text}");
+    assert_eq!(diff["matched_by"], "id", "{text}");
     assert_eq!(diff["changed_count"], 1, "{text}");
     assert_eq!(diff["changed"][0]["cell"], 0, "{text}");
     assert!(
@@ -159,6 +160,7 @@ fn markdown_diff_names_changed_added_and_removed_cells() {
     assert!(!err, "{text}");
     assert!(text.contains("notebook diff"), "{text}");
     assert!(text.contains("revision: b3:"), "{text}");
+    assert!(!text.contains("matching: index"), "{text}");
     assert!(text.contains("### [0] changed"), "{text}");
     assert!(text.contains("### [3] added"), "{text}");
     assert!(text.contains("changed 1, added 1, removed 0"), "{text}");
