@@ -110,6 +110,18 @@ fn diff_response(
     snapshots: &Snapshots,
 ) -> Result<CallToolResult, Error> {
     let base_key = args.base.as_deref().unwrap_or("initial");
+    // A revision equal to the bytes just read is a valid baseline even when
+    // the path has no cached snapshot yet: the diff is empty by definition.
+    if base_key == snapshot.revision {
+        snapshots.record(&args.path, snapshot);
+        let path = args.path.display().to_string();
+        let diff = super::diff::compare(notebook, notebook);
+        return Ok(respond(
+            args.format,
+            || diff.markdown(&path, base_key, &snapshot.revision, &snapshot.revision),
+            || diff.json(&path, base_key, &snapshot.revision, &snapshot.revision),
+        ));
+    }
     let Some(base) = snapshots.resolve(&args.path, base_key) else {
         return Err(Error::invalid_input(format!(
             "detail=diff needs a snapshot of {} recorded in this session, but base \

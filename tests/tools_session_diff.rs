@@ -90,7 +90,7 @@ fn diff_without_a_recorded_baseline_is_an_error() {
     let dir = temp_dir("session-diff-missing");
     let path = dir.join("nb.ipynb");
     let mut server = Server::start(BIN, &[]);
-    let _revision = create_notebook(&mut server, &path);
+    let revision = create_notebook(&mut server, &path);
     // notebook_create does not record a read baseline.
     let (err, text, _) = server.call(
         "notebook_read",
@@ -98,6 +98,15 @@ fn diff_without_a_recorded_baseline_is_an_error() {
     );
     assert!(err, "diff without a read must be refused: {text}");
     assert!(text.contains("needs a snapshot"), "{text}");
+
+    // The revision just returned by the create is a valid baseline: it names
+    // the bytes on disk, so the diff is empty.
+    let (err, text, empty) = server.call(
+        "notebook_read",
+        json!({"path": path, "detail": "diff", "base": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(empty["changed_count"], 0, "{text}");
 }
 
 #[test]
