@@ -5,8 +5,35 @@ release.
 
 ## [Unreleased]
 
+### Added
+
+- `notebook_read(detail="diff")` compares cell sources with a baseline
+  recorded by the first or last read of this server process
+  (`base="initial"`, `"last_read"`, or a revision a read returned). Cells are
+  matched by Jupyter id or marimo name, so a move is not reported as a
+  rewrite. JSON reads expose `source_bytes`, `ends_with_newline` and `eol` per
+  cell.
+- `cell_set_source(restore_initial=true)` restores one cell to the exact
+  source bytes recorded by the first read in this session, trailing newline
+  included. A cell added after the first read is refused, and an id-less file
+  matched by index reports `matched_by: "index"`.
+- `cell_move` warns when the moved block defines a name that remaining
+  Jupyter code cells still reference, naming the outside cells and lines.
+  marimo resolves references by graph, so it stays quiet.
+- `cell_edit` and `cell_set_source` add a format note when a written Jupyter
+  code cell is not a ruff format fixed point, naming the cell and suggesting
+  `notebook_check` or `ruff_format` with `cells=[N]`.
+- `notebook_check` adds a report-only session section listing the cells
+  changed, added or removed since the first read, with source diffs and no
+  write.
+
 ### Breaking changes
 
+- `NotebookReadArgs` gains `base` and `CellSetSourceArgs` gains
+  `restore_initial`, both optional properties on the tool surface but new
+  public struct fields; a downstream struct literal must add them.
+  `render::Detail` gains `Diff`, so a downstream exhaustive match must add an
+  arm. Deserialized tool arguments are unaffected.
 - `CellUpdateArgs` gains the public `name` field (`Option<String>`), so a
   downstream struct literal must add it; deserialized tool arguments are
   unaffected. The `cell_update` tool surface only gains an optional property.

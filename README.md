@@ -20,6 +20,7 @@ work offline on any Python file.
 - Jupyter `.ipynb` and marimo `.py`, detected automatically
 - Marimo files tpmcp creates load on marimo 0.2.0 and newer (measured through 0.26.0)
 - Byte-exact edits: your diff shows only what you changed
+- Session snapshots: diff against the first read and restore a cell to its exact bytes
 - Revision guard: stale writes are refused, not silently applied
 - ruff lint and format for any `.py`, not just notebooks
 - 17 tools, plus 6 file tools with `--file-tools`
@@ -67,8 +68,8 @@ and range rules are in [docs/TOOLS.md](docs/TOOLS.md).
 
 | Family | Tools | What it covers |
 | --- | --- | --- |
-| Inspect | `notebook_read`, `notebook_search`, `notebook_check` | Read, search, and validate; fallback for non-notebooks; report-only style findings. |
-| Edit | `notebook_create`, `cell_edit`, `cell_set_source`, `cell_insert`, `cell_delete`, `cell_restore`, `cell_move`, `cell_duplicate`, `cell_update` | Create, convert, edit, insert, delete with restore payloads, move, duplicate, and update cell properties. |
+| Inspect | `notebook_read`, `notebook_search`, `notebook_check` | Read, search, and validate; diff against the first read; fallback for non-notebooks; report-only style and session findings. |
+| Edit | `notebook_create`, `cell_edit`, `cell_set_source`, `cell_insert`, `cell_delete`, `cell_restore`, `cell_move`, `cell_duplicate`, `cell_update` | Create, convert, edit, insert, delete with restore payloads, move with outside-reference warnings, duplicate, and update cell properties; restore a cell to its first-read bytes. |
 | Analyze | `ruff_check`, `ruff_format`, `ty_check`, `py_docs`, `py_module_members` | ruff lint/format, ty type checks, and local symbol/module docs. |
 | Files (`--file-tools`) | `py_read`, `py_write`, `py_edit`, `file_copy`, `file_move`, `file_delete` | Read, write, and edit Python files; copy, move, and delete files by path. |
 

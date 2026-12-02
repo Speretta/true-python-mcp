@@ -20,18 +20,18 @@ and preserves its text.
 
 | Tool | What it does |
 | --- | --- |
-| `notebook_read` | Shows the cells of a notebook: as an outline, with line numbers, or with outputs; validation and lint findings can ride along. A file that is not a notebook (a `.md` export, a corrupt `.ipynb`) comes back as raw numbered text under a fallback marker instead of an error. |
+| `notebook_read` | Shows the cells of a notebook: as an outline, with line numbers, or with outputs; validation and lint findings can ride along. `detail="diff"` compares cell sources with a baseline from this session (`base="initial"`, `"last_read"`, or a revision), matching by Jupyter id or marimo name and reporting changed, added and removed cells. JSON adds `source_bytes`, `ends_with_newline` and `eol` per cell. A file that is not a notebook (a `.md` export, a corrupt `.ipynb`) comes back as raw numbered text under a fallback marker instead of an error. |
 | `notebook_search` | Finds cells without reading the notebook: a text in cell sources and/or stored outputs, or just the cells that failed when the notebook ran, with the error and a capped traceback. |
 | `notebook_create` | Creates a new notebook (`.ipynb` or marimo `.py`), or converts an existing one (`from_path`; `.md` exports to markdown). With `source_revision` it relocates a same-format notebook byte-for-byte and deletes the source; a conversion to another format keeps the source because the bytes differ. |
-| `cell_edit` | Replaces a piece of text inside one cell. If the revision is stale but `old_string` still matches and the cell is addressed by its Jupyter id or marimo name, the edit is rebased onto the current file (`rebased: true`); an index ref is refused, because a racing index may point at a different cell. Repeating an applied edit answers `already_applied` without writing. |
-| `cell_set_source` | Replaces a whole cell, or a line range in it. |
+| `cell_edit` | Replaces a piece of text inside one cell. If the revision is stale but `old_string` still matches and the cell is addressed by its Jupyter id or marimo name, the edit is rebased onto the current file (`rebased: true`); an index ref is refused, because a racing index may point at a different cell. Repeating an applied edit answers `already_applied` without writing. When the written code cell is not a ruff format fixed point, the answer adds a format note naming the cell and `notebook_check` / `ruff_format` with `cells=[N]`. |
+| `cell_set_source` | Replaces a whole cell, or a line range in it. `restore_initial: true` puts the whole cell back to the exact source bytes recorded by the first read in this session (trailing newline included); a cell added after that read is refused, and an id-less file matched by index says `matched_by: "index"`. A code-cell write that is not a ruff format fixed point carries the same format note as `cell_edit`. |
 | `cell_insert` | Adds a new cell (a fresh id and empty outputs/metadata); use `cell_move` to move an existing cell with its identity intact. |
 | `cell_delete` | Deletes cells permanently, either by explicit `cells` references or by one literal `source_contains` filter over every cell's full source (Markdown notes and string values included; outputs are not scanned). The two forms are mutually exclusive; an empty filter or no match is an error. A source delete needs `confirm: true`, and `dry_run: true` reports `would_delete` without writing. Both formats carry the full restore payload for every deleted cell: source plus id, metadata, outputs, execution_count and attachments (marimo: kind/name). The markdown answer embeds it in one fenced JSON block (the same `deleted` array the JSON answer returns) and keeps a header, brief source and outputs summary; pass one `deleted` entry to `cell_restore`. |
 | `cell_restore` | Puts a deleted cell back from exactly one `cell_delete` entry. Jupyter rebuilds every field (attachments included on markdown and raw cells) and reuses the id when it is still free; restoring a cell already present is a no-op, and an id taken by another cell reports `taken_id` and inserts a copy under a fresh id unless an identical cell already exists. A payload without `extra` restores a cell with empty outputs and metadata. marimo rebuilds an app code/markdown cell from the source and keeps its name (an identical cell under that name is the same no-op, a different one is refused, as is a setup/function/class block). Where no id can match (nbformat < 4.5, an id-less payload, an anonymous marimo cell) a retried restore duplicates and the answer warns. |
-| `cell_move` | Moves one cell or a block (`cells`) to a post-removal `to` index or an `after_id`/`before_id` anchor, preserving id, source, outputs, execution_count, metadata and attachments. |
+| `cell_move` | Moves one cell or a block (`cells`) to a post-removal `to` index or an `after_id`/`before_id` anchor, preserving id, source, outputs, execution_count, metadata and attachments. When the moved block defines a name that remaining Jupyter code cells reference, the answer names the moved block and each outside cell and line. |
 | `cell_duplicate` | Copies a cell right after itself with a new id; source, metadata and attachments come along, outputs and the execution count only with `with_outputs: true`. A marimo copy keeps the cell's name, so two cells share it and addressing by that name is ambiguous until one is renamed with `cell_update.name`. |
 | `cell_update` | Changes cell properties in one call: type (code/markdown/raw), metadata (Jupyter only; the previous value comes back in the answer), cleared outputs, and/or a marimo cell name (an empty name clears it; exactly one cell, and only the `def` line changes). A type conversion discloses dropped outputs/attachments. |
-| `notebook_check` | Finds problems without changing anything: a broken notebook structure, merge conflict marks, marimo graph errors (two cells defining the same name, a cycle) or two cells sharing a cell name (a warning: addressing one of them by name is ambiguous). A separate report-only style section checks each code cell with the ruff formatter (nearest project config), reports the cell index and the exact diff for every cell it would change, and reports style unavailable rather than guessing when the formatter cannot check a cell. It never formats, writes or changes the revision. JSON adds a `style` object with `status`, `checked_cells`, `issue_count`, `issues` and `unavailable`. |
+| `notebook_check` | Finds problems without changing anything: a broken notebook structure, merge conflict marks, marimo graph errors (two cells defining the same name, a cycle) or two cells sharing a cell name (a warning: addressing one of them by name is ambiguous). A separate report-only style section checks each code cell with the ruff formatter (nearest project config), reports the cell index and the exact diff for every cell it would change, and reports style unavailable rather than guessing when the formatter cannot check a cell. A session section lists the cells changed, added or removed since the first `notebook_read` of this server process, with source diffs. It never formats, writes or changes the revision. JSON adds `style` (`status`, `checked_cells`, `issue_count`, `issues`, `unavailable`) and, when a baseline exists, `session_changes`. |
 | `ruff_check` | Finds problems in any `.py`, `.pyi`, or `.ipynb` file (uses the nearest project ruff/pyproject config, falling back to the global user config). With `fix: true` it repairs the safe ones. |
 | `ruff_format` | Formats any `.py`, `.pyi`, or `.ipynb` file. Pass `cells` to format selected notebook cells in isolation (the per-cell fixed point a standalone checker validates). With `check: true` it only shows what would change. |
 | `ty_check` | Type-checks any `.py`, `.pyi`, or `.ipynb` against annotations and imports (Astral's ty, compiled in; no interpreter, no subprocess). Pass `python` to check against a specific venv; otherwise auto-discovers it. Notebook diagnostics carry a 0-based `cell` index. Per-rule severities come from the project's `ty.toml` `[rules]` or `pyproject.toml` `[tool.ty.rules]` (`ignore`/`warn`/`error`); the answer names the config that applied and anything in it tpmcp did not honor. |
@@ -47,3 +47,25 @@ cap that drops the tail keeps the machine-readable part. The markdown answer
 is not capped: deleting a cell with a 100 KB output produces an answer of
 about 100 KB. `format=json` returns the same `deleted` array without the human
 summary.
+
+## Session snapshots
+
+`notebook_read` records two in-memory snapshots per notebook for the life of
+the server process: the first read (the initial baseline) and the last read.
+Nothing is written to disk. The cache keeps at most 8 paths and 32 MiB of
+source, evicting the least recently read path first; one path is retained even
+when its two snapshots exceed that cap. A new server process starts with an
+empty cache, so `detail="diff"` and `restore_initial` need a read in the
+current session.
+
+`notebook_read(detail="diff")` defaults to `base="initial"`; `"last_read"`
+compares with the state before the current read, and passing a revision a read
+returned resolves the recorded snapshot with that revision. `detail="diff"`
+does not page with `start`/`limit` and ignores `with_outputs` and
+`diagnostics`.
+
+`cell_set_source(restore_initial=true)` refuses a cell that did not exist at
+the first read. With cell ids (Jupyter 4.5+) or marimo names, the restore
+follows the cell across a move. A file without stable references is matched by
+index only when the cell count is unchanged, and the answer reports
+`matched_by: "index"`.
