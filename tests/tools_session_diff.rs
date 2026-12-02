@@ -158,6 +158,7 @@ fn markdown_diff_names_changed_added_and_removed_cells() {
     );
     assert!(!err, "{text}");
     assert!(text.contains("notebook diff"), "{text}");
+    assert!(text.contains("revision: b3:"), "{text}");
     assert!(text.contains("### [0] changed"), "{text}");
     assert!(text.contains("### [3] added"), "{text}");
     assert!(text.contains("changed 1, added 1, removed 0"), "{text}");

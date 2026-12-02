@@ -81,9 +81,8 @@ impl Diff {
         let mut out = String::new();
         let _ = write!(
             out,
-            "notebook diff: {path}\nbase: {base} · revision {base_revision}\n\
-             current: revision {revision}\n\
-             cells: {} -> {} · {}\n",
+            "notebook diff: {path}\nrevision: {revision}\nbase: {base} · revision \
+             {base_revision}\ncurrent: revision {revision}\ncells: {} -> {} · {}\n",
             self.base_cells,
             self.current_cells,
             self.counts()
