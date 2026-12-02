@@ -159,3 +159,66 @@ fn evict(cache: &mut Cache) {
         cache.bytes = cache.bytes.saturating_sub(entry.bytes());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot(content: &str, revision: &str) -> Snapshot {
+        Snapshot {
+            content: content.to_string(),
+            revision: revision.to_string(),
+        }
+    }
+
+    fn cached(content: &str, revision: &str) -> Cached {
+        Cached::new(&snapshot(content, revision))
+    }
+
+    #[test]
+    fn keeps_at_most_the_path_cap() {
+        let cache = Snapshots::default();
+        for index in 0..MAX_PATHS + 2 {
+            let path = PathBuf::from(format!("/tmp/tpmcp-snapshot-test-{index}"));
+            cache.record(&path, &snapshot("x = 1\n", "b3:0000000000000001"));
+        }
+        {
+            let inner = cache.lock();
+            assert_eq!(inner.entries.len(), MAX_PATHS);
+        }
+        // The oldest paths were evicted; the newest survives.
+        assert!(
+            cache
+                .initial(Path::new("/tmp/tpmcp-snapshot-test-0"))
+                .is_none()
+        );
+        assert!(
+            cache
+                .initial(Path::new("/tmp/tpmcp-snapshot-test-9"))
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn the_byte_cap_keeps_one_path() {
+        let mut cache = Cache {
+            entries: vec![
+                Entry {
+                    path: PathBuf::from("a"),
+                    initial: cached("aaaa", "b3:0000000000000001"),
+                    last_read: None,
+                },
+                Entry {
+                    path: PathBuf::from("b"),
+                    initial: cached("bbbb", "b3:0000000000000002"),
+                    last_read: None,
+                },
+            ],
+            // A single path may exceed the cap; the eviction loop must stop
+            // before removing the last entry.
+            bytes: MAX_BYTES + 1,
+        };
+        evict(&mut cache);
+        assert_eq!(cache.entries.len(), 1);
+    }
+}
