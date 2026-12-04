@@ -114,12 +114,12 @@ pub struct CellDeleteArgs {
     #[serde(default, deserialize_with = "deserialize_opt_json_or_string")]
     #[schemars(with = "JsonArraySchema<CellRef>")]
     pub cells: Option<Vec<CellRef>>,
-    /// FULL source literal (Markdown and strings included). Mutually exclusive with cells; confirm=true; dry_run=true previews.
+    /// FULL-source substring (Markdown and strings included); deletes every matching cell; not exact equality. Mutually exclusive with cells; dry_run=true previews.
     #[serde(default)]
     pub source_contains: Option<String>,
     #[serde(default)]
     pub dry_run: bool,
-    /// Set true for source_contains; explicit cells need none.
+    /// confirm=true for source_contains.
     #[serde(default)]
     pub confirm: bool,
     /// Current revision (from a read or the last mutation).

@@ -99,15 +99,16 @@ impl ServerHandler for Tpmcp {
                  name always wins. notebook_create makes or converts notebooks (from_path; the \
                  extension picks .ipynb Jupyter, .py marimo or .md export); notebook_check \
                  validates without writing and reports the cells changed since the first read \
-                 in this session; run it before claiming success; notebook_search finds cells \
-                 by content or failure. The notebook_read and notebook_search headers name the \
-                 document title (the first markdown H1) and its 0-based cell index; when the \
-                 user says \"title\", that is the cell the header names. Use notebook_search when \
-                 a value may appear anywhere in a cell. For a bulk edit by content, \
-                 notebook_search plus cell_delete(source_contains=\"...\", confirm=true) is the \
-                 intended path: it matches markdown and code cells and avoids hand-listing \
-                 indexes. After a predicate delete, verify with notebook_search that the literal \
-                 has 0 matches before claiming success. \
+                 in this session; run it before claiming success. The notebook_read and \
+                 notebook_search headers name the document title (the first markdown cell whose \
+                 first non-empty line is an ATX H1, up to three leading spaces) and its 0-based \
+                 cell index; when the user says \"title\", that is the cell the header names. \
+                 Use notebook_search when a value may appear anywhere in a cell. For a bulk \
+                 delete by content, notebook_search plus \
+                 cell_delete(source_contains=\"...\", confirm=true) is the intended path: it \
+                 deletes every cell whose full source contains the literal (markdown and code \
+                 cells), and avoids hand-listing indexes. After a predicate delete, verify with \
+                 notebook_search that the literal has 0 matches before claiming success. \
                  ruff_check lints .py, .pyi and .ipynb (notebook diagnostics carry a 0-based \
                  cell index) and ruff_format formats them. Every mutating notebook, cell and \
                  analysis tool requires the current revision and returns the new one. Use the \

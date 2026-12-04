@@ -23,10 +23,10 @@ impl Tpmcp {
     #[tool(
         title = "Delete Cells",
         description = "Delete cells permanently. cells: 0-based index, Jupyter id, or marimo \
-                       name (\"2\" falls back to an index). source_contains: FULL source \
-                       predicate; empty or no match is an error. Markdown embeds the restore \
-                       payload for cell_restore; cell_move moves without deleting. Returns the \
-                       new revision. Example: {\"cells\": [2]}.",
+                       name (\"2\" falls back to an index). source_contains: FULL-source \
+                       substring; empty or no match is an error. Markdown embeds a restore \
+                       payload (cell_restore); cell_move preserves the cell. Returns the new \
+                       revision. Example: {\"cells\": [2]}.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,

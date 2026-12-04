@@ -305,14 +305,15 @@ fn cell_delete_schema_describes_the_source_predicate() {
         .must();
     let properties = &delete["inputSchema"]["properties"];
     let source = properties["source_contains"]["description"].as_str().must();
-    assert!(source.contains("FULL source"), "{source}");
+    assert!(source.contains("FULL-source substring"), "{source}");
     assert!(source.contains("Markdown and strings included"), "{source}");
+    assert!(source.contains("deletes every matching cell"), "{source}");
+    assert!(source.contains("not exact equality"), "{source}");
     assert!(source.contains("Mutually exclusive with cells"), "{source}");
-    assert!(source.contains("confirm=true"), "{source}");
     assert!(source.contains("dry_run=true"), "{source}");
     let confirm = properties["confirm"]["description"].as_str().must();
+    assert!(confirm.contains("confirm=true"), "{confirm}");
     assert!(confirm.contains("source_contains"), "{confirm}");
-    assert!(confirm.contains("true"), "{confirm}");
 
     let instructions = server.instructions();
     assert!(
