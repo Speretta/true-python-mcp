@@ -87,8 +87,8 @@ impl ServerHandler for Tpmcp {
             .with_instructions(
                 "Python and Jupyter/marimo notebook server. Read notebooks (Jupyter .ipynb and \
                  marimo .py) with notebook_read; never read them as raw JSON or Python. \
-                 detail=outline lists cells, and notebook_search filters cells by content or \
-                 failure; diagnostics attaches \
+                 detail=outline lists cells by first source line only (bodies omitted), and \
+                 notebook_search filters cells by content or failure; diagnostics attaches \
                  validation and lint findings. Edit with cell_edit (surgical replacement) or \
                  cell_set_source (whole cell or 1-based line range); cell_insert, \
                  cell_duplicate, cell_delete, cell_restore, cell_move and cell_update cover \
@@ -100,7 +100,14 @@ impl ServerHandler for Tpmcp {
                  extension picks .ipynb Jupyter, .py marimo or .md export); notebook_check \
                  validates without writing and reports the cells changed since the first read \
                  in this session; run it before claiming success; notebook_search finds cells \
-                 by content or failure. \
+                 by content or failure. The notebook_read and notebook_search headers name the \
+                 document title (the first markdown H1) and its 0-based cell index; when the \
+                 user says \"title\", that is the cell the header names. Use notebook_search when \
+                 a value may appear anywhere in a cell. For a bulk edit by content, \
+                 notebook_search plus cell_delete(source_contains=\"...\", confirm=true) is the \
+                 intended path: it matches markdown and code cells and avoids hand-listing \
+                 indexes. After a predicate delete, verify with notebook_search that the literal \
+                 has 0 matches before claiming success. \
                  ruff_check lints .py, .pyi and .ipynb (notebook diagnostics carry a 0-based \
                  cell index) and ruff_format formats them. Every mutating notebook, cell and \
                  analysis tool requires the current revision and returns the new one. Use the \
