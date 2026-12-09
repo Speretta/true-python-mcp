@@ -73,9 +73,10 @@ rebase policy only outside a batch. `on_error` decides what a failure writes:
 an `on_error` value. If nothing was written and at least one entry failed, the
 call is an error result; otherwise a partial batch is a success with `ok:
 false` carrying `applied`, `validated`, `failed` and `not_attempted`. `applied`
-lists only entries written to disk; `no_op: true` marks an entry whose cell
-already held that source, and the summary counts them. A dry run or an atomic
-failure lists the validated entries under `validated` and writes nothing. The single-cell forms
+is the written pass and includes no-op entries marked `no_op: true`; `no_op`
+means the cell source was already identical and no bytes changed for that
+entry, and the summary counts them. A dry run or an atomic failure lists the
+validated entries under `validated` and writes nothing. The single-cell forms
 reject `on_error` and `dry_run`. A batch `cell_edit` never answers
 `already_applied`: with the exact revision a missing `old_string` is
 `anchor_not_found`, reported with the batch entry index and an in-memory

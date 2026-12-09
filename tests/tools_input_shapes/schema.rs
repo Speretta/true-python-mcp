@@ -146,20 +146,24 @@ fn one_or_many_single_objects_keep_their_item_schema() {
     );
     let choices = item["oneOf"].as_array().must();
     assert_eq!(choices.len(), 2, "{item}");
-    assert!(
-        choices
+    for field in ["source", "source_file"] {
+        let choice = choices
             .iter()
-            .any(|choice| choice["required"] == json!(["source"])
-                && choice["not"]["required"] == json!(["source_file"])),
-        "{item}"
-    );
-    assert!(
-        choices
-            .iter()
-            .any(|choice| choice["required"] == json!(["source_file"])
-                && choice["not"]["required"] == json!(["source"])),
-        "{item}"
-    );
+            .find(|choice| choice["required"] == json!([field]))
+            .must();
+        assert_eq!(choice["properties"][field]["type"], "string", "{choice}");
+        assert!(
+            choice.get("not").is_none(),
+            "the choice is string-based, not presence-only: {choice}"
+        );
+    }
+    // The array branch carries the same entry rule.
+    let array = branches
+        .iter()
+        .find(|branch| branch["type"] == "array")
+        .must();
+    assert_eq!(array["items"]["oneOf"], item["oneOf"], "{array}");
+    assert_eq!(array["items"]["additionalProperties"], false, "{array}");
     assert!(
         item["properties"]["source"]["description"]
             .as_str()

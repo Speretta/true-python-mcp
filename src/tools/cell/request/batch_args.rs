@@ -53,8 +53,11 @@ impl OneOrManyItem for CellSourceUpdate {
             map.insert(
                 "oneOf".into(),
                 serde_json::json!([
-                    {"required": ["source"], "not": {"required": ["source_file"]}},
-                    {"required": ["source_file"], "not": {"required": ["source"]}}
+                    {"required": ["source"], "properties": {"source": {"type": "string"}}},
+                    {
+                        "required": ["source_file"],
+                        "properties": {"source_file": {"type": "string"}}
+                    }
                 ]),
             );
         }

@@ -21,6 +21,12 @@ fn create_notebook(server: &mut Server, path: &Path, sources: &[&str]) -> String
     sc["revision"].as_str().must().to_string()
 }
 
+fn revision_now(server: &mut Server, path: &Path) -> String {
+    let (err, text, sc) = server.call("notebook_read", json!({"path": path, "format": "json"}));
+    assert!(!err, "{text}");
+    sc["revision"].as_str().must().to_string()
+}
+
 fn bytes(path: &Path) -> Vec<u8> {
     std::fs::read(path).must()
 }
@@ -399,4 +405,57 @@ fn mixed_no_op_and_change_is_explicit() {
     assert!(summary.contains("no-op: 1"), "{summary}");
     let raw = std::fs::read_to_string(&path).must();
     assert!(raw.contains("a = 1") && raw.contains("b = 3"), "{raw}");
+}
+
+/// The schema and runtime agree on null: exactly one non-null source form.
+#[test]
+fn null_source_follows_the_one_of_rule() {
+    let dir = temp_dir("source-batch-null");
+    let path = dir.join("nb.ipynb");
+    let source_file = dir.join("replacement.py");
+    std::fs::write(&source_file, "a = 2\n").must();
+    let mut server = Server::start(BIN, &[]);
+    let revision = create_notebook(&mut server, &path, &["a = 1\n"]);
+    let before = bytes(&path);
+
+    // A null-only source is not a source.
+    let (err, text, sc) = server.call(
+        "cell_set_source",
+        json!({"path": path, "revision": revision, "format": "json",
+               "updates": [{"cell": 0, "source": null}]}),
+    );
+    assert!(err, "{text}");
+    assert_eq!(sc["failed"][0]["error"], "invalid_input", "{sc}");
+    assert_eq!(bytes(&path), before);
+
+    // Null source plus a source_file is the file branch only.
+    let (err, text, sc) = server.call(
+        "cell_set_source",
+        json!({"path": path, "revision": revision, "format": "json",
+               "updates": [{"cell": 0, "source": null, "source_file": source_file}]}),
+    );
+    assert!(!err, "the file branch must accept a null source: {text}");
+    assert_eq!(sc["written"], true, "{sc}");
+    assert!(std::fs::read_to_string(&path).must().contains("a = 2"));
+
+    // Both non-null is two sources and is refused.
+    let revision = revision_now(&mut server, &path);
+    let before = bytes(&path);
+    let (err, text, sc) = server.call(
+        "cell_set_source",
+        json!({"path": path, "revision": revision, "format": "json",
+               "updates": [{"cell": 0, "source": "a = 3\n", "source_file": source_file}]}),
+    );
+    assert!(err, "{text}");
+    assert_eq!(sc["failed"][0]["error"], "invalid_input", "{sc}");
+    assert_eq!(bytes(&path), before);
+
+    // Neither is refused too.
+    let (err, text, _) = server.call(
+        "cell_set_source",
+        json!({"path": path, "revision": revision, "format": "json",
+               "updates": [{"cell": 0}]}),
+    );
+    assert!(err, "{text}");
+    assert_eq!(bytes(&path), before);
 }

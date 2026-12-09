@@ -62,7 +62,9 @@ pub(super) struct BatchApply {
 pub(super) struct BatchOutcome {
     pub mode: BatchMode,
     pub dry_run: bool,
-    /// Entries persisted on disk. Empty when nothing was written.
+    /// The written pass, including no-op entries marked `no_op: true` (the
+    /// source already matched and no bytes changed for that entry). Empty
+    /// when nothing was written.
     pub applied: Vec<AppliedEntry>,
     /// Entries that passed in memory when nothing was written (atomic failure
     /// or dry run).
