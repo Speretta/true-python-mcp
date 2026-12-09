@@ -75,9 +75,9 @@ pub enum Error {
     /// the message never claims the file itself is at the supplied revision.
     #[error(
         "batch entry {entry}: old_string not found in cell {cell}. The anchor was checked \
-         against the in-memory notebook (earlier entries are applied only in memory); the \
-         file was not changed. Retrying with the same revision can repeat this failure; \
-         re-read and retry with the current revision.{detail}"
+         against the in-memory batch state after the earlier entries; the top-level written \
+         and applied fields report what landed. Retrying with the same revision can repeat \
+         this failure; re-read and retry with the current revision.{detail}"
     )]
     BatchAnchorNotFound {
         path: PathBuf,
@@ -91,8 +91,8 @@ pub enum Error {
     /// `replace_all` was not set.
     #[error(
         "batch entry {entry}: old_string occurs {occurrences} times in cell {cell} after the \
-         earlier entries (in memory; the file was not changed); add more context or set \
-         replace_all=true on the entry"
+         earlier entries (in-memory batch state); add more context or set replace_all=true \
+         on the entry"
     )]
     BatchAnchorAmbiguous {
         path: PathBuf,

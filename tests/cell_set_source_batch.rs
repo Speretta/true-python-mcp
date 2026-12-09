@@ -372,3 +372,31 @@ fn single_form_rejects_batch_options() {
     assert!(text.contains("apply to the batch form"), "{text}");
     assert_eq!(bytes(&path), before);
 }
+
+/// A written batch keeps no-op entries in `applied`, marks them, and counts
+/// them in the summary while the changed entry is written.
+#[test]
+fn mixed_no_op_and_change_is_explicit() {
+    let dir = temp_dir("source-batch-noop-mixed");
+    let path = dir.join("nb.ipynb");
+    let mut server = Server::start(BIN, &[]);
+    let revision = create_notebook(&mut server, &path, &["a = 1\n", "b = 2\n"]);
+
+    let (err, text, sc) = server.call(
+        "cell_set_source",
+        json!({"path": path, "revision": revision, "format": "json", "updates": [
+            {"cell": 0, "source": "a = 1\n"},
+            {"cell": 1, "source": "b = 3\n"}
+        ]}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["written"], true, "{sc}");
+    assert_eq!(sc["applied"].as_array().must().len(), 2, "{sc}");
+    assert_eq!(sc["applied"][0]["no_op"], true, "{sc}");
+    assert_eq!(sc["applied"][1]["no_op"], false, "{sc}");
+    assert_eq!(sc["ok"], true, "{sc}");
+    let summary = sc["summary"].as_str().must();
+    assert!(summary.contains("no-op: 1"), "{summary}");
+    let raw = std::fs::read_to_string(&path).must();
+    assert!(raw.contains("a = 1") && raw.contains("b = 3"), "{raw}");
+}

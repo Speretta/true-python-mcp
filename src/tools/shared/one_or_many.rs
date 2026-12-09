@@ -20,11 +20,14 @@ pub(crate) trait OneOrManyItem: Sized + DeserializeOwned + schemars::JsonSchema 
     const FIELD: &'static str;
     /// The accepted single-item shape, e.g. "a cell reference (...)".
     const ITEM: &'static str;
-    /// The JSON type of one item, e.g. `object` or `integer`. The schema
-    /// also admits `array` (the many form) and `string` (the JSON-text form).
-    const SINGLE_TYPE: &'static str;
     /// One accepted call, e.g. `2 or [2, "d07cd600"]`.
     const EXAMPLE: &'static str;
+
+    /// The advertised schema for one item. The default is the item type's
+    /// own schema; an item with extra structural rules overrides it.
+    fn item_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        generator.subschema_for::<Self>()
+    }
 
     /// Parse one item. The default is a plain typed decode; item types with
     /// a friendlier refusal override it.
@@ -195,10 +198,13 @@ impl<T: OneOrManyItem> schemars::JsonSchema for OneOrManySchema<T> {
     }
 
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        let item = generator.subschema_for::<T>();
+        let item = T::item_schema(generator);
         schemars::json_schema!({
-            "type": [T::SINGLE_TYPE, "array", "string"],
-            "items": item
+            "anyOf": [
+                item.clone(),
+                {"type": "array", "items": item},
+                {"type": "string"}
+            ]
         })
     }
 }
@@ -219,7 +225,6 @@ mod tests {
     impl OneOrManyItem for Item {
         const FIELD: &'static str = "items";
         const ITEM: &'static str = "an object like {\"value\": 1}";
-        const SINGLE_TYPE: &'static str = "object";
         const EXAMPLE: &'static str = "{\"value\": 1} or [{\"value\": 1}]";
     }
 
@@ -262,7 +267,6 @@ mod tests {
     impl OneOrManyItem for Named {
         const FIELD: &'static str = "cells";
         const ITEM: &'static str = "a name";
-        const SINGLE_TYPE: &'static str = "string";
         const EXAMPLE: &'static str = "\"train_model\" or [\"train_model\"]";
 
         fn parse_item(value: serde_json::Value) -> Result<Self, String> {

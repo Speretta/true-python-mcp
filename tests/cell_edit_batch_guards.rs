@@ -117,7 +117,28 @@ fn single_forms_reject_batch_options() {
     );
     assert!(err, "{text}");
     assert!(text.contains("apply to the batch form"), "{text}");
+    assert!(text.contains("Omit on_error and dry_run"), "{text}");
+    assert!(!text.contains("pass updates"), "{text}");
     assert_eq!(bytes(&path), before);
+
+    // An explicit dry_run=false is the ordinary single form and still writes.
+    let revision = revision_now(&mut server, &path);
+    let (err, text, _) = server.call(
+        "cell_edit",
+        json!({"path": path, "revision": revision, "format": "json", "dry_run": false,
+               "cell": 0, "old_string": "x = 1", "new_string": "x = 2"}),
+    );
+    assert!(!err, "{text}");
+    assert!(std::fs::read_to_string(&path).must().contains("x = 2"));
+
+    let revision = revision_now(&mut server, &path);
+    let (err, text, _) = server.call(
+        "cell_set_source",
+        json!({"path": path, "revision": revision, "format": "json", "dry_run": false,
+               "cell": 0, "source": "x = 3\n"}),
+    );
+    assert!(!err, "{text}");
+    assert!(std::fs::read_to_string(&path).must().contains("x = 3"));
 }
 
 /// The format note is attached only to a real write; a dry run or an atomic
@@ -196,4 +217,40 @@ fn notebook_create_and_ruff_format_accept_one_item() {
     );
     assert!(!err, "one cell reference must select one cell: {text}");
     assert_eq!(sc["cells"].as_array().must().len(), 1, "{sc}");
+}
+
+/// The schema and the runtime agree: a single `{}` is not a valid entry.
+#[test]
+fn missing_entry_fields_are_rejected_at_runtime() {
+    let dir = temp_dir("batch-empty-entry");
+    let path = dir.join("nb.ipynb");
+    let mut server = Server::start(BIN, &[]);
+    let revision = create_notebook(&mut server, &path, &["x = 1\n"]);
+
+    for (tool, args) in [
+        (
+            "cell_edit",
+            json!({"path": path, "revision": revision, "edits": {}}),
+        ),
+        (
+            "cell_set_source",
+            json!({"path": path, "revision": revision, "updates": {}}),
+        ),
+        (
+            "cell_insert",
+            json!({"path": path, "revision": revision, "cells": {}}),
+        ),
+    ] {
+        let (err, text, _) = server.call(tool, args);
+        assert!(err, "{tool} must reject an empty entry: {text}");
+        assert!(
+            text.contains("missing field") || text.contains("required"),
+            "{tool}: {text}"
+        );
+    }
+
+    let created = dir.join("empty.ipynb");
+    let (err, text, _) = server.call("notebook_create", json!({"path": created, "cells": {}}));
+    assert!(err, "notebook_create must reject an empty cell: {text}");
+    assert!(!created.exists(), "a refused create writes nothing");
 }

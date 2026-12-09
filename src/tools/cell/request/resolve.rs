@@ -106,7 +106,6 @@ pub(crate) fn resolve_index(cells: &[Cell], reference: &CellRef) -> Result<usize
 impl OneOrManyItem for CellRef {
     const FIELD: &'static str = "cells";
     const ITEM: &'static str = "a cell reference (a 0-based integer index, a Jupyter id, or a marimo name; a negative integer counts from the end)";
-    const SINGLE_TYPE: &'static str = "integer";
     const EXAMPLE: &'static str = "2 or [2, \"d07cd600\"]";
 
     fn parse_item(value: serde_json::Value) -> Result<Self, String> {

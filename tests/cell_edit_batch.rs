@@ -205,8 +205,8 @@ fn an_exact_revision_missing_anchor_is_not_already_applied() {
     assert_eq!(sc["failed"][0]["error"], "anchor_not_found", "{sc}");
     assert_eq!(sc["failed"][0]["index"], 0, "{sc}");
     assert!(text.contains("batch entry 0"), "{text}");
-    assert!(text.contains("in-memory notebook"), "{text}");
-    assert!(text.contains("file was not changed"), "{text}");
+    assert!(text.contains("in-memory batch state"), "{text}");
+    assert!(text.contains("top-level written"), "{text}");
     assert!(text.contains("same revision can repeat"), "{text}");
     assert!(
         !text.contains("the file is still at the revision"),
@@ -379,4 +379,37 @@ fn stringified_edit_array_is_accepted() {
     );
     assert!(!err, "{text}");
     assert_eq!(sc["applied"].as_array().must().len(), 1, "{sc}");
+}
+
+/// A partial write is not "the file was not changed": prefix and continue
+/// report the write at the top level, and the failing entry says only that
+/// the anchor missed the in-memory batch state.
+#[test]
+fn partial_write_anchor_error_does_not_claim_no_file_change() {
+    let dir = temp_dir("edit-batch-partial-anchor");
+    let mut server = Server::start(BIN, &[]);
+    for mode in ["prefix", "continue"] {
+        let path = dir.join(format!("{mode}.ipynb"));
+        let revision = create_notebook(&mut server, &path, &["x = 1\n", "y = 2\n"]);
+        let (err, text, sc) = server.call(
+            "cell_edit",
+            json!({"path": path, "revision": revision, "format": "json", "on_error": mode,
+            "edits": [
+                {"cell": 0, "old_string": "x = 1", "new_string": "x = 2"},
+                {"cell": 1, "old_string": "x = 1", "new_string": "y = 3"}
+            ]}),
+        );
+        assert!(!err, "{mode}: the first entry was written: {text}");
+        assert_eq!(sc["written"], true, "{mode}: {sc}");
+        assert_eq!(sc["applied"].as_array().must().len(), 1, "{mode}: {sc}");
+        assert_eq!(sc["failed"][0]["index"], 1, "{mode}: {sc}");
+        assert!(!text.contains("file was not changed"), "{mode}: {text}");
+        assert!(text.contains("in-memory batch state"), "{mode}: {text}");
+        assert!(text.contains("written"), "{mode}: {text}");
+        assert!(text.contains("applied"), "{mode}: {text}");
+        assert!(
+            std::fs::read_to_string(&path).must().contains("x = 2"),
+            "{mode}: the first entry landed"
+        );
+    }
 }

@@ -176,9 +176,15 @@ fn summary(verb: &str, outcome: &BatchOutcome) -> String {
     let validated = outcome.validated.len();
     let failed = outcome.failed.len();
     let skipped = outcome.not_attempted.len();
+    let no_op = outcome
+        .applied
+        .iter()
+        .chain(outcome.validated.iter())
+        .filter(|entry| entry.extra.get("no_op") == Some(&Value::Bool(true)))
+        .count();
     let mut line = format!(
         "{verb} {} of {} batch entr{} (0-based); applied: {applied}, validated: {validated}, \
-         failed: {failed}, not attempted: {skipped}",
+         no-op: {no_op}, failed: {failed}, not attempted: {skipped}",
         applied + validated,
         outcome.total,
         if outcome.total == 1 { "y" } else { "ies" }

@@ -150,6 +150,12 @@ impl Tpmcp {
                 return source_batch::run(&args, updates);
             }
             if args.on_error.is_some() || args.dry_run {
+                if args.restore_initial {
+                    return Err(Error::invalid_input(
+                        "on_error and dry_run apply to the batch form (updates); restore_initial \
+                         has one entry and always writes. Omit on_error and dry_run",
+                    ));
+                }
                 return Err(Error::invalid_input(
                     "on_error and dry_run apply to the batch form (updates); the single form \
                      has one entry and always writes. Omit them, or pass updates",

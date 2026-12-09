@@ -25,9 +25,10 @@ array; a single item is treated as one element, and a JSON string containing
 either form is also accepted. A batch needs the current revision and never
 rebases. `cell_edit.edits` entries run in array order against the evolving
 notebook, so several entries may target one cell and a later anchor sees the
-earlier edits; `cell_set_source.updates` replaces whole cells only, refuses a
-duplicate target (last-wins would be ambiguous), and treats a source identical
-to the current cell as a no-op success.
+earlier edits; `cell_set_source.updates` replaces whole cells only, needs
+exactly one of `source` and `source_file` per entry, refuses a duplicate target
+(last-wins would be ambiguous), and treats a source identical to the current
+cell as a `no_op` success.
 
 | `on_error` | What a failure writes | Default |
 | --- | --- | --- |
@@ -42,10 +43,12 @@ The batch answer carries `mode` (`atomic`, `prefix`, or `continue`), `applied`
 (entries actually written, with batch index, resolved cell and diff;
 `cell_set_source` adds bytes before/after and `no_op`), `validated` (entries
 that passed in memory when nothing was written, without diffs), `failed`,
-`not_attempted`, the revision, `written`, and `dry_run`. `ok` means every entry
-succeeded; a partial batch is a transport success with `ok: false`. If nothing
-was written and at least one entry failed, the call is an error result. The
-single-cell forms reject `on_error` and `dry_run`.
+`not_attempted`, the revision, `written`, and `dry_run`. `applied` includes a
+no-op entry when the batch wrote; `no_op: true` means the cell already held
+that source and no bytes changed for it, and the summary reports the count.
+`ok` means every entry succeeded; a partial batch is a transport success with
+`ok: false`. If nothing was written and at least one entry failed, the call is
+an error result. The single-cell forms reject `on_error` and `dry_run`.
 
 ## Tools
 
@@ -62,7 +65,7 @@ single-cell forms reject `on_error` and `dry_run`.
 | `cell_restore` | Puts a deleted cell back from exactly one `cell_delete` entry. Jupyter rebuilds every field (attachments included on markdown and raw cells) and reuses the id when it is still free; restoring a cell already present is a no-op, and an id taken by another cell reports `taken_id` and inserts a copy under a fresh id unless an identical cell already exists. A payload without `extra` restores a cell with empty outputs and metadata. marimo rebuilds an app code/markdown cell from the source and keeps its name (an identical cell under that name is the same no-op, a different one is refused, as is a setup/function/class block). Where no id can match (nbformat < 4.5, an id-less payload, an anonymous marimo cell) a retried restore duplicates and the answer warns. |
 | `cell_move` | Moves one cell or a block (`cells`) to a post-removal `to` index or an `after_id`/`before_id` anchor, preserving id, source, outputs, execution_count, metadata and attachments. When the moved block defines a name that remaining Jupyter code cells reference, the answer names the moved block and each outside cell and line. The scan is advisory and heuristic: it covers module-level bindings and `Name` loads, including `+=` and `del` targets; function-parameter shadowing can over-warn, and `global`, `except ... as`, PEP 695, and walrus-in-comprehension bindings can be missed, and a later local binding can suppress an earlier reference. |
 | `cell_duplicate` | Copies a cell right after itself with a new id; source, metadata and attachments come along, outputs and the execution count only with `with_outputs: true`. A marimo copy keeps the cell's name, so two cells share it and addressing by that name is ambiguous until one is renamed with `cell_update.name`. |
-| `cell_update` | Changes cell properties in one call: type (code/markdown/raw), metadata (Jupyter only; the previous value comes back in the answer), cleared outputs, and/or a marimo cell name (an empty name clears it; exactly one cell, and only the `def` line changes). A type conversion discloses dropped outputs/attachments. |
+| `cell_update` | Changes cell properties in one call: type (code/markdown/raw), metadata (Jupyter only; the previous value comes back in the answer), cleared outputs, and/or a marimo cell name (an empty name clears it; exactly one cell, and only the `def` line changes). A type conversion discloses dropped outputs/attachments; a markdown/raw to code conversion that would drop attachments is refused unless `drop_attachments=true`. |
 | `notebook_check` | Finds problems without changing anything: a broken notebook structure, merge conflict marks, marimo graph errors (two cells defining the same name, a cycle) or two cells sharing a cell name (a warning: addressing one of them by name is ambiguous). A separate report-only style section checks each code cell with the ruff formatter (nearest project config), reports the cell index and the exact diff for every cell it would change, and reports style unavailable rather than guessing when the formatter cannot check a cell. A session section lists the cells changed, added or removed since the first `notebook_read` of this server process, with source diffs. It never formats, writes or changes the revision. JSON adds `style` (`status`, `checked_cells`, `issue_count`, `issues`, `unavailable`) and, when a baseline exists, `session_changes`. |
 | `ruff_check` | Finds problems in any `.py`, `.pyi`, or `.ipynb` file (uses the nearest project ruff/pyproject config, falling back to the global user config). With `fix: true` it repairs the safe ones. |
 | `ruff_format` | Formats any `.py`, `.pyi`, or `.ipynb` file. Pass `cells` (one reference or an array) to format selected notebook cells in isolation (the per-cell fixed point a standalone checker validates). With `check: true` it only shows what would change. |

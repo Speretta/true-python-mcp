@@ -146,7 +146,6 @@ pub struct NotebookCreateArgs {
 impl OneOrManyItem for NewCell {
     const FIELD: &'static str = "cells";
     const ITEM: &'static str = "an object with cell_type and source";
-    const SINGLE_TYPE: &'static str = "object";
     const EXAMPLE: &'static str = "{\"cell_type\": \"code\", \"source\": \"x = 1\\n\"} or \
         [{\"cell_type\": \"code\", \"source\": \"x = 1\\n\"}]";
 

@@ -28,22 +28,22 @@ fn schemas_advertise_the_string_forms_and_keep_the_restore_entry_strict() {
         ("ruff_format", "cells"),
     ] {
         let properties = &find(tool)["inputSchema"]["properties"][field];
-        let types = properties["type"].as_array().must();
+        let branches = properties["anyOf"].as_array().must();
         assert!(
-            types.contains(&json!("array")),
+            branches
+                .iter()
+                .any(|branch| branch["type"] == "array" && branch.get("items").is_some()),
             "{tool}.{field} advertises the array form: {properties}"
         );
         assert!(
-            types.contains(&json!("string")),
+            branches.iter().any(|branch| branch["type"] == "string"),
             "{tool}.{field} advertises the string form: {properties}"
         );
         assert!(
-            types.contains(&json!("object")) || types.contains(&json!("integer")),
+            branches
+                .iter()
+                .any(|branch| branch.get("$ref").is_some() || branch.get("properties").is_some()),
             "{tool}.{field} advertises the single-item form: {properties}"
-        );
-        assert!(
-            properties.get("items").is_some(),
-            "{tool}.{field} advertises the item schema: {properties}"
         );
     }
     assert_eq!(
@@ -87,5 +87,91 @@ fn schemas_advertise_the_string_forms_and_keep_the_restore_entry_strict() {
     assert_eq!(
         envelope["properties"]["deleted"]["maxItems"], 1,
         "the envelope advertises exactly one entry: {envelope}"
+    );
+}
+
+/// A single object in a one-or-many field is validated against the item
+/// schema; the compact union alone would accept a missing entry body.
+#[test]
+fn one_or_many_single_objects_keep_their_item_schema() {
+    let mut server = Server::start(BIN, &[]);
+    let tools = server.tools();
+    let find = |name: &str| {
+        tools["tools"]
+            .as_array()
+            .must()
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .must()
+            .clone()
+    };
+
+    for (tool, field, required) in [
+        (
+            "cell_edit",
+            "edits",
+            vec!["cell", "old_string", "new_string"],
+        ),
+        ("cell_insert", "cells", vec!["cell_type"]),
+        ("notebook_create", "cells", vec!["cell_type"]),
+    ] {
+        let schema = &find(tool)["inputSchema"];
+        let branches = schema["properties"][field]["anyOf"].as_array().must();
+        let reference = branches
+            .iter()
+            .find_map(|branch| branch["$ref"].as_str())
+            .must();
+        let definition = reference.rsplit('/').next().must();
+        let item = &schema["$defs"][definition];
+        assert_eq!(item["additionalProperties"], false, "{tool}: {item}");
+        let item_required = item["required"].as_array().must();
+        for name in required {
+            assert!(
+                item_required.contains(&json!(name)),
+                "{tool}.{field} single item requires {name}: {item}"
+            );
+        }
+    }
+
+    let updates = &find("cell_set_source")["inputSchema"]["properties"]["updates"];
+    let branches = updates["anyOf"].as_array().must();
+    let item = branches
+        .iter()
+        .find(|branch| branch.get("oneOf").is_some())
+        .must();
+    assert_eq!(item["additionalProperties"], false, "{item}");
+    assert!(
+        item["required"].as_array().must().contains(&json!("cell")),
+        "{item}"
+    );
+    let choices = item["oneOf"].as_array().must();
+    assert_eq!(choices.len(), 2, "{item}");
+    assert!(
+        choices
+            .iter()
+            .any(|choice| choice["required"] == json!(["source"])
+                && choice["not"]["required"] == json!(["source_file"])),
+        "{item}"
+    );
+    assert!(
+        choices
+            .iter()
+            .any(|choice| choice["required"] == json!(["source_file"])
+                && choice["not"]["required"] == json!(["source"])),
+        "{item}"
+    );
+    assert!(
+        item["properties"]["source"]["description"]
+            .as_str()
+            .must()
+            .contains("exactly one"),
+        "{item}"
+    );
+    assert!(
+        item["properties"]["source_file"]["description"]
+            .as_str()
+            .must()
+            .contains("exactly one"),
+        "{item}"
     );
 }
