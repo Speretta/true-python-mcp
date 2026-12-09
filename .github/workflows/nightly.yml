@@ -18,9 +18,12 @@ name: Nightly
 # they are committed back so every future run replays them (the bench bot's
 # push pattern). Scheduled workflows run on the default branch only.
 
+# Every three days (day 1, 4, 7, ...). GitHub's cron has no true 72-hour
+# interval; */3 in day-of-month is the closest schedule and can leave a
+# short gap at a month boundary.
 on:
   schedule:
-    - cron: "0 3 * * *"
+    - cron: "0 3 */3 * *"
   workflow_dispatch:
 
 concurrency:
