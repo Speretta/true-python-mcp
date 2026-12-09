@@ -34,15 +34,17 @@ impl Tpmcp {
     #[tool(
         title = "Read Notebook",
         description = "Read a notebook (Jupyter .ipynb or marimo .py) as indexed markdown or \
-                       JSON. detail=brief (default) previews up to 40 source lines with each \
-                       line capped at 4,000 bytes and marked when truncated; detail=full \
+                       JSON. detail=brief (default) previews up to 40 source lines in markdown \
+                       with each line capped at 4,000 bytes; JSON brief caps its one source \
+                       string at 4,000 bytes and sets source_truncated when cut. detail=full \
                        numbers every line and returns the full source; detail=outline lists \
                        cells by first line; detail=diff compares \
                        sources with a recorded baseline (base=initial, last_read, or the \
                        initial/most recent read revision) and reports changed/added/removed \
                        cells; diagnostics attaches validation \
                        and lint findings. start/limit page through cells. with_outputs=full \
-                       returns whole output payloads unless output_limit names a cap. Returns \
+                       returns whole output payloads unless output_limit names a cap, which \
+                       applies in markdown and JSON. Returns \
                        the revision. \
                        Never read notebooks as raw JSON or Python. A non-notebook (.md export, corrupt .ipynb, any readable text) \
                        comes back as raw numbered lines under a fallback marker; there \
@@ -93,7 +95,9 @@ impl Tpmcp {
                        value and a capped traceback. cell (index, Jupyter id or marimo name) \
                        restricts the search to one cell; with no query and no only_failed it \
                        returns that cell as an identity hit so an agent can locate it by id or \
-                       name. The answer reports failed_cells even when a query filters them out. \
+                       name. The answer reports failed_cells even when a query filters them out, \
+                       and failed_matches before the cell/cell_type filters, so a hidden \
+                       failure is not reported as no match. \
                        Returns only matching cells with the \
                        location of each match (source:N, output N:line). Non-notebooks search \
                        as raw text; marimo has no outputs. start/limit page through matches. Example: {\"query\": \"total\"}.",

@@ -135,6 +135,7 @@ fn notebook_json_adds_title_only_when_present() {
         Detail::Brief,
         WithOutputs::None,
         window,
+        None,
     );
     assert_eq!(value["title"], "Churn regression baseline");
     assert_eq!(value["title_cell"], 0);
@@ -149,6 +150,7 @@ fn notebook_json_adds_title_only_when_present() {
         Detail::Brief,
         WithOutputs::None,
         window,
+        None,
     );
     assert!(value.get("title").is_none(), "{value}");
     assert!(value.get("title_cell").is_none(), "{value}");

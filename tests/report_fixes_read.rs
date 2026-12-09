@@ -145,6 +145,53 @@ fn full_outputs_are_full_until_an_explicit_limit() {
     );
 }
 
+/// JSON brief must flag a cut even when the marker makes the rendered string
+/// exactly as long as the original, and when a multibyte character straddles
+/// the 4,000-byte boundary.
+#[test]
+fn json_brief_flags_exact_boundary_and_multibyte_cuts() {
+    let dir = temp_dir("report-read-boundary");
+    let mut server = Server::start(BIN, &[]);
+
+    let exact_path = dir.join("exact.ipynb");
+    let exact = "A".repeat(4_045);
+    write_notebook(&exact_path, &exact, json!([]));
+    let (err, text, sc) = server.call(
+        "notebook_read",
+        json!({"path": exact_path, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["cells"][0]["source_bytes"], 4_045, "{sc}");
+    let rendered = sc["cells"][0]["source"].as_str().must();
+    assert_eq!(
+        rendered.len(),
+        4_045,
+        "the marker restores the original length in this exact case: {rendered}"
+    );
+    assert_eq!(
+        sc["cells"][0]["source_truncated"], true,
+        "the cut is derived from the Owned preview, not a length mismatch: {sc}"
+    );
+
+    let multibyte_path = dir.join("multibyte.ipynb");
+    let multibyte = format!("{}{}", "a".repeat(3_999), "é".repeat(2));
+    write_notebook(&multibyte_path, &multibyte, json!([]));
+    let (err, text, sc) = server.call(
+        "notebook_read",
+        json!({"path": multibyte_path, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["cells"][0]["source_bytes"], 4_003, "{sc}");
+    assert_eq!(sc["cells"][0]["source_truncated"], true, "{sc}");
+    assert!(
+        sc["cells"][0]["source"]
+            .as_str()
+            .must()
+            .contains("truncated ("),
+        "{sc}"
+    );
+}
+
 /// The JSON view keeps the raw output array; the full default carries the
 /// complete payload there too.
 #[test]
@@ -166,4 +213,23 @@ fn json_full_outputs_are_not_silently_capped() {
     let payload = sc["cells"][0]["outputs"][0]["text"][0].as_str().must();
     assert_eq!(payload.len(), long.len() + 1, "{}", sc);
     assert!(payload.starts_with(&long), "{}", &payload[..50]);
+
+    let (err, text, sc) = server.call(
+        "notebook_read",
+        json!({"path": path, "with_outputs": "full", "output_limit": 1000,
+               "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    let output = &sc["cells"][0]["outputs"][0];
+    assert_eq!(output["truncated"], true, "{sc}");
+    let capped = output["text"].as_str().must();
+    assert!(
+        capped.contains("raise output_limit"),
+        "the JSON cap says so: {capped}"
+    );
+    assert!(
+        !capped.contains(&long),
+        "the JSON output is capped: {} bytes",
+        capped.len()
+    );
 }

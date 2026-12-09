@@ -163,12 +163,8 @@ fn render_output_full(output: &Value, detail: Detail, output_limit: Option<usize
 
 fn truncate(text: &str, detail: Detail, output_limit: Option<usize>) -> String {
     match (detail, output_limit) {
-        (Detail::Full, Some(cap)) if text.len() > cap => format!(
-            "{}\n... truncated ({} bytes total; raise output_limit to see more)",
-            &text[..text.floor_char_boundary(cap)],
-            text.len()
-        ),
-        (Detail::Full, _) => text.to_string(),
+        (Detail::Full, Some(cap)) => cap_payload(text, cap).0,
+        (Detail::Full, None) => text.to_string(),
         // Outline never renders output payloads; group it with brief.
         (Detail::Brief | Detail::Outline | Detail::Diff, _) => {
             let lines: Vec<&str> = text.lines().collect();
@@ -180,6 +176,24 @@ fn truncate(text: &str, detail: Detail, output_limit: Option<usize>) -> String {
             out
         }
     }
+}
+
+/// Apply an explicit byte cap to an output payload. Returns the text and
+/// whether it was cut. The marker names the original size and the knob, and
+/// the cut backs off to a char boundary. Shared by markdown and JSON so the
+/// two views agree.
+pub(super) fn cap_payload(text: &str, cap: usize) -> (String, bool) {
+    if text.len() <= cap {
+        return (text.to_string(), false);
+    }
+    (
+        format!(
+            "{}\n... truncated ({} bytes total; raise output_limit to see more)",
+            &text[..text.floor_char_boundary(cap)],
+            text.len()
+        ),
+        true,
+    )
 }
 
 /// Prefix every line of `text` with four spaces; lines are joined exactly as

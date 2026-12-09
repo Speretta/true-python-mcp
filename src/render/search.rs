@@ -64,6 +64,8 @@ pub struct Search {
     pub matched_lines: usize,
     /// Total cells with a stored error output, regardless of the query.
     pub failed_cells: usize,
+    /// Failed cells matching the query before `cell`/`cell_type` filters.
+    pub failed_matches: usize,
     /// Matching cells left after this page (window plus cap).
     pub more: usize,
     /// An honest note about what the search could not look at (marimo files
@@ -93,19 +95,9 @@ pub fn search(
     let failed_cells = cells.iter().filter(|cell| has_failed_output(cell)).count();
     let mut matched = Vec::new();
     let mut matched_lines = 0;
+    let mut failed_matches = 0;
     for (index, cell) in cells.iter().enumerate() {
-        if spec.cell.is_some_and(|wanted| wanted != index) {
-            continue;
-        }
-        if let Some(wanted) = &spec.cell_type
-            && cell.cell_type != *wanted
-        {
-            continue;
-        }
-        let error = spec.only_failed.then(|| failed_cell(cell)).flatten();
-        if spec.only_failed && error.is_none() {
-            continue;
-        }
+        let failed = failed_cell(cell);
         let mut hits = Vec::new();
         if let Some(needle) = &needle {
             if spec.sources {
@@ -135,6 +127,23 @@ pub fn search(
                 }
             }
         }
+        // The note must distinguish "no failed cell matches" from "the
+        // filter hid a failed match", so count before applying filters.
+        if failed.is_some() && !hits.is_empty() {
+            failed_matches += 1;
+        }
+        if spec.cell.is_some_and(|wanted| wanted != index) {
+            continue;
+        }
+        if let Some(wanted) = &spec.cell_type
+            && cell.cell_type != *wanted
+        {
+            continue;
+        }
+        if spec.only_failed && failed.is_none() {
+            continue;
+        }
+        let error = spec.only_failed.then_some(failed).flatten();
         let is_hit = if needle.is_some() {
             !hits.is_empty()
         } else if spec.only_failed {
@@ -179,6 +188,7 @@ pub fn search(
         matched_cells,
         matched_lines,
         failed_cells,
+        failed_matches,
         more,
         note: None,
     }
@@ -257,12 +267,13 @@ pub fn search_markdown(
             );
         }
         (None, false) => match search.cell {
-            Some(cell) => {
+            Some(cell) if search.hits.iter().any(|hit| hit.index == cell) => {
                 let _ = writeln!(
                     out,
                     "cell: {cell} (0-based; identity hit, no content filter)"
                 );
             }
+            Some(_) => {}
             None => out.push_str("search: all cells\n"),
         },
     }
@@ -278,11 +289,19 @@ pub fn search_markdown(
         && search.failed_cells > 0
         && search.matched_cells < search.failed_cells
     {
-        let _ = writeln!(
-            out,
-            "note: {} failed cell(s) exist; {} match the query",
-            search.failed_cells, search.matched_cells
-        );
+        if search.failed_matches > 0 {
+            let _ = writeln!(
+                out,
+                "note: {} failed cell(s) match the query; {} in the filtered view",
+                search.failed_matches, search.matched_cells
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "note: {} failed cell(s) exist; 0 match the query",
+                search.failed_cells
+            );
+        }
     }
     if let Some(note) = &search.note {
         let _ = writeln!(out, "note: {note}");
@@ -367,6 +386,7 @@ pub fn search_json(path: &str, revision: &str, notebook: &AnyNotebook, search: &
         "matched_cells": search.matched_cells,
         "matched_lines": search.matched_lines,
         "failed_cells": search.failed_cells,
+        "failed_matches": search.failed_matches,
         "more": search.more,
         "note": search.note,
         "hits": hits,

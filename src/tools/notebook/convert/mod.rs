@@ -18,7 +18,7 @@ use crate::error::Error;
 use crate::fs;
 use crate::notebook::{self, AnyNotebook, Format as NotebookFormat, Notebook};
 use crate::server::Tpmcp;
-use crate::tools::{blocking, mutation_result, respond};
+use crate::tools::{blocking, mutation_result, respond_with_core};
 
 mod args;
 
@@ -384,7 +384,11 @@ fn dry_run_result(plan: DryRun<'_>) -> CallToolResult {
     let path = args.path.display().to_string();
     let source = args.from_path.display().to_string();
     let projected = fs::revision_of(content.as_bytes());
-    respond(
+    let summary = format!(
+        "dry run: would convert notebook with {cell_count} cells from {source} to {path} ({})",
+        target.label()
+    );
+    respond_with_core(
         args.format,
         || {
             let mut out = format!(
@@ -409,14 +413,10 @@ fn dry_run_result(plan: DryRun<'_>) -> CallToolResult {
             json!({
                 "ok": true,
                 "dry_run": true,
-                "summary": format!(
-                    "dry run: would convert notebook with {cell_count} cells from {source} to \
-                     {path} ({})",
-                    target.label()
-                ),
-                "path": path,
-                "source_path": source,
-                "revision": projected,
+                "summary": &summary,
+                "path": &path,
+                "source_path": &source,
+                "revision": &projected,
                 "target_format": target.label(),
                 "cell_count": cell_count,
                 "warnings": warnings,
@@ -425,6 +425,14 @@ fn dry_run_result(plan: DryRun<'_>) -> CallToolResult {
                 "would_remove_source": would_remove,
                 "verification": verification.as_ref().map(Verification::json),
                 "byte_exact": byte_exact,
+            })
+        },
+        || {
+            json!({
+                "ok": true,
+                "summary": &summary,
+                "path": &path,
+                "revision": &projected,
             })
         },
     )

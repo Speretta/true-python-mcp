@@ -183,6 +183,7 @@ impl ReadView<'_> {
             self.detail,
             self.with_outputs,
             self.window,
+            self.output_limit,
         );
         if let Some(validation) = self.validation {
             value["findings"] = json!(validation.findings);

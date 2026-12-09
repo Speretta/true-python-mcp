@@ -7,9 +7,13 @@ use similar::{ChangeTag, TextDiff};
 
 use crate::notebook::{AnyNotebook, Cell, Notebook, SourceText};
 
-use super::output::{self, summarize, write_outputs};
+use super::output::{self, write_outputs};
 use super::preview::{OUTLINE_FIRST_LINE_BYTES, PREVIEW_LINE_BYTES, preview_line};
 use super::{Detail, Window, WithOutputs, inline_reference, inline_value};
+
+mod cell_json;
+
+pub use cell_json::notebook_json;
 
 const BRIEF_SOURCE_LINES: usize = 40;
 /// Rough markdown overhead per cell (header line, source fences, output
@@ -324,38 +328,8 @@ pub fn unified_diff(old: &str, new: &str) -> String {
     out
 }
 
-/// The JSON representation of the notebook for `format=json` results.
-pub fn notebook_json(
-    path: &str,
-    revision: &str,
-    notebook: &AnyNotebook,
-    detail: Detail,
-    with_outputs: WithOutputs,
-    window: Window,
-) -> Value {
-    let cells: Vec<Value> = window
-        .cells(notebook.cells())
-        .map(|(index, cell)| match detail {
-            Detail::Outline => outline_cell_json(index, cell),
-            _ => cell_json(index, cell, with_outputs, detail),
-        })
-        .collect();
-    let mut value = json!({
-        "path": path,
-        "revision": revision,
-        "format": notebook.format_label(),
-        "cell_count": notebook.cells().len(),
-        "range": [window.start, window.end],
-        "cells": cells,
-    });
-    if let Some((index, title)) = document_title(notebook.cells()) {
-        value["title"] = json!(title);
-        value["title_cell"] = json!(index);
-    }
-    value
-}
-
-fn outline_cell_json(index: usize, cell: &Cell) -> Value {
+/// The JSON outline row: position, identity, line count and capped first line.
+pub(super) fn outline_cell_json(index: usize, cell: &Cell) -> Value {
     let source = cell.source_text();
     json!({
         "index": index,
@@ -424,66 +398,6 @@ fn warn_attachments(index: usize, cell: &Cell, warnings: &mut Vec<String>) {
         "cell {index}: attachments not exported ({})",
         names.join(", ")
     ));
-}
-
-fn cell_json(index: usize, cell: &Cell, with_outputs: WithOutputs, detail: Detail) -> Value {
-    // Bind the concatenated source once: both `line_count` and `"source"` derive from it.
-    let source = cell.source_text();
-    let line_count = logical_line_count(&source);
-    // Brief is a preview in JSON too; full never caps.
-    let preview =
-        matches!(detail, Detail::Brief).then(|| preview_line(&source, PREVIEW_LINE_BYTES));
-    let truncated = preview
-        .as_ref()
-        .is_some_and(|preview| preview.len() != source.len());
-    let mut value = json!({
-        "index": index,
-        "cell_type": cell.cell_type,
-        "id": cell.id(),
-        "name": cell.marimo_name(),
-        "execution_count": cell.raw_execution_count(),
-        "line_count": line_count,
-        "source_bytes": source.len(),
-        "ends_with_newline": source.ends_with('\n'),
-        "eol": eol_label(&source),
-        "source": preview.as_deref().unwrap_or(&source),
-    });
-    if truncated {
-        value["source_truncated"] = json!(true);
-    }
-    // Outputs render for code cells only; `None` never reaches the JSON.
-    let cell_outputs = || cell.outputs().to_vec();
-    match with_outputs {
-        WithOutputs::Summary if cell.is_code() => {
-            value["outputs"] = Value::String(summarize(&cell_outputs()));
-        }
-        WithOutputs::Full if cell.is_code() => {
-            value["outputs"] = Value::Array(cell_outputs());
-        }
-        _ => {}
-    }
-    value
-}
-
-/// The source's line-ending shape: `none`, `crlf`, `lf`, or `mixed`, so a
-/// caller can branch without re-deriving it from the bytes.
-fn eol_label(text: &str) -> &'static str {
-    let newlines = text.bytes().filter(|byte| *byte == b'\n').count();
-    if newlines == 0 {
-        return "none";
-    }
-    let crlf = text
-        .as_bytes()
-        .windows(2)
-        .filter(|pair| *pair == b"\r\n")
-        .count();
-    if crlf == newlines {
-        "crlf"
-    } else if crlf == 0 {
-        "lf"
-    } else {
-        "mixed"
-    }
 }
 
 /// Number of lines [`crate::fs::logical_lines`] would yield, in one byte

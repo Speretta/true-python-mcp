@@ -19,10 +19,11 @@ use crate::tools::{
 pub struct NotebookReadArgs {
     /// Path to the notebook file (.ipynb or marimo .py).
     pub path: PathBuf,
-    /// "brief" (default) previews up to 40 source lines, each capped at
-    /// 4,000 bytes; "full" numbers every source line and renders the whole
-    /// source; "outline" lists cells by first line; "diff" compares sources
-    /// with a baseline (see `base`).
+    /// "brief" (default) previews in markdown up to 40 source lines, each
+    /// capped at 4,000 bytes; JSON brief caps its one `source` string at
+    /// 4,000 bytes and sets `source_truncated` when cut. "full" numbers
+    /// every source line and renders the whole source; "outline" lists cells
+    /// by first line; "diff" compares sources with a baseline (see `base`).
     #[serde(default)]
     pub detail: Detail,
     /// Baseline for detail=diff: "initial" (default), "last_read", or a
@@ -40,9 +41,9 @@ pub struct NotebookReadArgs {
     #[serde(default, deserialize_with = "deserialize_opt_index")]
     #[schemars(with = "Option<IndexSchema>")]
     pub limit: Option<usize>,
-    /// Cap per output payload in full mode, in bytes. Omit for the whole
-    /// payload; the source is controlled by `detail`, not this field. Integer
-    /// or decimal string.
+    /// Cap per output payload in full mode, in bytes, for markdown and JSON.
+    /// Omit for the whole payload; the source is controlled by `detail`, not
+    /// this field. Integer or decimal string.
     #[serde(default, deserialize_with = "deserialize_opt_index")]
     #[schemars(with = "Option<IndexSchema>")]
     pub output_limit: Option<usize>,

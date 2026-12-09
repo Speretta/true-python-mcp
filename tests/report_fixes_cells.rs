@@ -7,11 +7,15 @@ use tpmcp_test_support::{Must, Server, temp_dir};
 const BIN: &str = env!("CARGO_BIN_EXE_tpmcp");
 
 fn write_notebook(path: &std::path::Path, cells: Value) {
+    write_notebook_minor(path, cells, 5);
+}
+
+fn write_notebook_minor(path: &std::path::Path, cells: Value, minor: u64) {
     let fixture = json!({
         "cells": cells,
         "metadata": {},
         "nbformat": 4,
-        "nbformat_minor": 5,
+        "nbformat_minor": minor,
     });
     std::fs::write(path, serde_json::to_string(&fixture).must()).must();
 }
@@ -216,6 +220,121 @@ fn a_markdown_batch_answer_carries_the_revision() {
         sc["summary"].as_str().must().contains("edited 1 of 1"),
         "{sc}"
     );
+}
+
+/// A `notebook_convert` dry run is still a mutation-shaped answer: markdown
+/// carries the projected revision in structuredContent.
+#[test]
+fn a_convert_dry_run_markdown_carries_the_projected_revision() {
+    let dir = temp_dir("report-convert-dry");
+    let source = dir.join("source.ipynb");
+    write_notebook(&source, json!([base_cell()]));
+    let target = dir.join("target.ipynb");
+    let mut server = Server::start(BIN, &[]);
+    let (err, text, sc) = server.call(
+        "notebook_convert",
+        json!({"from_path": source, "path": target, "dry_run": true}),
+    );
+    assert!(!err, "{text}");
+    assert!(text.contains("dry run: would convert"), "{text}");
+    assert!(sc["revision"].as_str().is_some(), "{sc}");
+    assert_eq!(sc["ok"], true, "{sc}");
+    assert!(sc["summary"].as_str().must().contains("dry run"), "{sc}");
+    assert!(!target.exists(), "a dry run writes nothing");
+}
+
+/// nbformat 4.4 has no cell-id slot, so assigning one is refused before any
+/// write; the message names the required minor version.
+#[test]
+fn nbformat_44_refuses_id_assignment() {
+    let dir = temp_dir("report-id-44");
+    let path = dir.join("old.ipynb");
+    write_notebook_minor(&path, json!([base_cell()]), 4);
+    let mut server = Server::start(BIN, &[]);
+    let (revision, _) = read_revision(&mut server, &path);
+
+    let (err, text, _) = server.call(
+        "cell_insert",
+        json!({"path": path, "cell_type": "code", "source": "x = 1\n",
+               "id": "new1", "revision": revision}),
+    );
+    assert!(err, "nbformat 4.4 must refuse an id");
+    assert!(text.contains("nbformat 4.5"), "{text}");
+
+    let (err, text, _) = server.call(
+        "cell_update",
+        json!({"path": path, "cells": [0], "id": "new1", "revision": revision}),
+    );
+    assert!(err, "nbformat 4.4 must refuse a rename");
+    assert!(text.contains("nbformat 4.5"), "{text}");
+}
+
+/// The id alphabet and length are checked at the boundary: 64 bytes is valid,
+/// 65 is not.
+#[test]
+fn ids_stop_at_64_bytes() {
+    let dir = temp_dir("report-id-length");
+    let path = dir.join("nb.ipynb");
+    write_notebook(&path, json!([base_cell()]));
+    let mut server = Server::start(BIN, &[]);
+    let (mut revision, _) = read_revision(&mut server, &path);
+
+    let id64 = "a".repeat(64);
+    let (err, text, sc) = server.call(
+        "cell_insert",
+        json!({"path": path, "cell_type": "code", "source": "ok = 1\n",
+               "id": id64, "revision": revision, "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["inserted"][0]["id"], id64, "{sc}");
+    revision = sc["revision"].as_str().must().to_string();
+
+    let id65 = "a".repeat(65);
+    let (err, text, _) = server.call(
+        "cell_insert",
+        json!({"path": path, "cell_type": "code", "source": "no = 1\n",
+               "id": id65, "revision": revision}),
+    );
+    assert!(err, "65 bytes must be refused");
+    assert!(text.contains("is not valid"), "{text}");
+}
+
+/// `notebook_create` honors `NewCell.id` on a fresh Jupyter notebook.
+#[test]
+fn notebook_create_assigns_ids() {
+    let dir = temp_dir("report-create-id");
+    let path = dir.join("created.ipynb");
+    let mut server = Server::start(BIN, &[]);
+    let (err, text, sc) = server.call(
+        "notebook_create",
+        json!({"path": path, "cells": [
+            {"cell_type": "code", "source": "created = 1\n", "id": "created1"}
+        ], "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert!(sc["revision"].as_str().is_some(), "{sc}");
+    let (err, text, read) = server.call("notebook_read", json!({"path": path, "format": "json"}));
+    assert!(!err, "{text}");
+    assert_eq!(read["cells"][0]["id"], "created1", "{read}");
+}
+
+/// A name belongs to marimo and an id to Jupyter; asking for both is a clear
+/// refusal, not a format-specific accident.
+#[test]
+fn id_and_name_are_mutually_exclusive() {
+    let dir = temp_dir("report-id-name");
+    let path = dir.join("nb.ipynb");
+    write_notebook(&path, json!([base_cell()]));
+    let mut server = Server::start(BIN, &[]);
+    let (revision, _) = read_revision(&mut server, &path);
+
+    let (err, text, _) = server.call(
+        "cell_update",
+        json!({"path": path, "cells": [0], "id": "new1", "name": "renamed",
+               "revision": revision}),
+    );
+    assert!(err, "{text}");
+    assert!(text.contains("mutually exclusive"), "{text}");
 }
 
 /// The existing `cell_move.cells` block path moves a two-cell block together

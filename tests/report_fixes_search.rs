@@ -70,6 +70,7 @@ fn failed_cells_and_error_tracebacks_are_found() {
     );
     assert!(!err, "{text}");
     assert_eq!(sc["matched_cells"], 1, "{text}");
+    assert_eq!(sc["failed_matches"], 1, "{text}");
     assert_eq!(sc["hits"][0]["id"], "err1", "{text}");
 
     let (err, text, sc) = server.call(
@@ -126,8 +127,65 @@ fn a_filtered_failed_search_reports_the_total_and_the_mismatch() {
     );
 }
 
-/// `cell` locates one cell by id even with no query, restricts a query to
-/// that cell, and combines with only_failed.
+/// A filter that hides a real failed match must not claim "0 match the
+/// query"; the identity line appears only when that cell is on the page.
+#[test]
+fn a_filtered_failed_search_names_the_hidden_match() {
+    let dir = temp_dir("report-search-filtered");
+    let path = dir.join("failed.ipynb");
+    write_failed_notebook(&path);
+    let mut server = Server::start(BIN, &[]);
+
+    let (err, text, sc) = server.call(
+        "notebook_search",
+        json!({"path": path, "cell": "clean1", "only_failed": true,
+               "query": "RuntimeError", "search_scope": "output", "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["matched_cells"], 0, "{sc}");
+    assert_eq!(sc["failed_cells"], 1, "{sc}");
+    assert_eq!(sc["failed_matches"], 1, "{sc}");
+    let (err, text, _) = server.call(
+        "notebook_search",
+        json!({"path": path, "cell": "clean1", "only_failed": true,
+               "query": "RuntimeError", "search_scope": "output"}),
+    );
+    assert!(!err, "{text}");
+    assert!(
+        text.contains("1 failed cell(s) match the query; 0 in the filtered view"),
+        "{text}"
+    );
+    assert!(!text.contains("0 match the query"), "{text}");
+
+    let (err, text, sc) = server.call(
+        "notebook_search",
+        json!({"path": path, "cell_type": "markdown", "only_failed": true,
+               "query": "RuntimeError", "search_scope": "output", "format": "json"}),
+    );
+    assert!(!err, "{text}");
+    assert_eq!(sc["matched_cells"], 0, "{sc}");
+    assert_eq!(sc["failed_matches"], 1, "{sc}");
+    let (err, text, _) = server.call(
+        "notebook_search",
+        json!({"path": path, "cell_type": "markdown", "only_failed": true,
+               "query": "RuntimeError", "search_scope": "output"}),
+    );
+    assert!(!err, "{text}");
+    assert!(
+        text.contains("1 failed cell(s) match the query; 0 in the filtered view"),
+        "{text}"
+    );
+
+    // The identity line is not printed when cell_type filters the cell out.
+    let (err, text, _) = server.call(
+        "notebook_search",
+        json!({"path": path, "cell": "clean1", "cell_type": "markdown"}),
+    );
+    assert!(!err, "{text}");
+    assert!(!text.contains("identity hit"), "{text}");
+    assert!(text.contains("(no cells match)"), "{text}");
+}
+
 #[test]
 fn the_cell_filter_locates_and_restricts() {
     let dir = temp_dir("report-search-cell");

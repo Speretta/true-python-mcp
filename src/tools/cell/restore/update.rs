@@ -102,6 +102,12 @@ impl Tpmcp {
                     }
                 }
             }
+            if args.name.is_some() && args.id.is_some() {
+                return Err(Error::invalid_input(
+                    "name and id are mutually exclusive: name renames a marimo cell and id \
+                     renames a Jupyter cell; set exactly one",
+                ));
+            }
             let requested_name = args.name.clone();
             let requested_id = args.id.clone();
             let has_other_property =
