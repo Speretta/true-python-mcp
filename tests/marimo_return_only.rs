@@ -358,7 +358,7 @@ fn conversion_to_jupyter_keeps_the_value_expression() {
     std::fs::write(&path, SRC).must();
     let mut server = Server::start(BIN, &[]);
     let (err, text, _) = server.call(
-        "notebook_create",
+        "notebook_convert",
         json!({"path": target, "from_path": path, "format": "json"}),
     );
     assert!(!err, "{text}");

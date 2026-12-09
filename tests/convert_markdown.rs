@@ -34,10 +34,12 @@ fn converted_markdown_notebook_runs_under_real_marimo() {
     let mut server = Server::start(BIN, &[]);
     let target = dir.join("clean.py");
     let (err, text, created) = server.call(
-        "notebook_create",
+        "notebook_convert",
         json!({"path": target, "from_path": source, "format": "json"}),
     );
     assert!(!err, "{text}");
+    assert!(source.exists(), "default copy keeps the source");
+    assert_eq!(created["source_removed"], false, "{created}");
     assert!(
         warnings_of(&created)
             .iter()
@@ -117,10 +119,11 @@ fn markdown_export_outfences_backticks() {
     let mut server = Server::start(BIN, &[]);
     let target = dir.join("fence.md");
     let (err, text, _) = server.call(
-        "notebook_create",
+        "notebook_convert",
         json!({"path": target, "from_path": source}),
     );
     assert!(!err, "{text}");
+    assert!(source.exists(), "the markdown export keeps the source");
     let exported = std::fs::read_to_string(&target).must();
     assert!(exported.contains("````python"), "{exported}");
     assert!(exported.contains("```python\ny = 2\n```"), "{exported}");
@@ -174,10 +177,11 @@ fn converted_files_match_marimos_own_serializer() {
     let mut server = Server::start(BIN, &[]);
     let target = dir.join("mine.py");
     let (err, text, _) = server.call(
-        "notebook_create",
+        "notebook_convert",
         json!({"path": target, "from_path": source}),
     );
     assert!(!err, "{text}");
+    assert!(source.exists(), "copy keeps the source");
 
     // A created (not converted) empty file keeps the same header spacing.
     let empty = dir.join("empty.py");
@@ -228,10 +232,11 @@ fn repairing_broken_cells_keeps_the_file_intact() {
     let mut server = Server::start(BIN, &[]);
     let target = dir.join("magic.py");
     let (err, text, created) = server.call(
-        "notebook_create",
+        "notebook_convert",
         json!({"path": target, "from_path": source, "format": "json"}),
     );
     assert!(!err, "{text}");
+    assert!(source.exists(), "copy keeps the source");
     let revision = created["revision"].as_str().must();
 
     // The magic cell reads back broken (outline JSON carries the kind).

@@ -51,6 +51,7 @@ impl Tpmcp {
     /// `TPMCP_ON_STALE`.
     pub fn with_on_stale(tools: ToolSet, on_stale: OnStale) -> Self {
         let mut router = Tpmcp::notebook_router()
+            + Tpmcp::convert_router()
             + Tpmcp::cell_router()
             + Tpmcp::analysis_router()
             + Tpmcp::ty_router()
@@ -96,8 +97,12 @@ impl ServerHandler for Tpmcp {
                  replacement; a partial range is a literal patch. Address a cell by 0-based \
                  index (negative counts from the end), Jupyter id or marimo name; a numeric \
                  string is read as an index when no id or name matches, and an explicit id or \
-                 name always wins. notebook_create makes or converts notebooks (from_path; the \
-                 extension picks .ipynb Jupyter, .py marimo or .md export); notebook_check \
+                 name always wins. notebook_create creates a new notebook from cells (.ipynb \
+                 Jupyter or marimo .py; it never converts); notebook_convert copies or moves an \
+                 existing notebook to another format or path (default mode=copy keeps the \
+                 source; mode=move requires source_revision and deletes the source only after \
+                 the written target passes the structural checks, the source revision still \
+                 matches, and the conversion is lossless or allow_lossy=true); notebook_check \
                  validates without writing and reports the cells changed since the first read \
                  in this session; run it before claiming success. The notebook_read and \
                  notebook_search headers name the document title (the first markdown cell whose \

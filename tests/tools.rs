@@ -17,6 +17,7 @@ const DEFAULT_TOOLS: &[&str] = &[
     "cell_set_source",
     "cell_update",
     "notebook_check",
+    "notebook_convert",
     "notebook_create",
     "notebook_read",
     "notebook_search",

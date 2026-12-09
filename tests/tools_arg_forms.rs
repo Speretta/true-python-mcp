@@ -193,7 +193,7 @@ fn create_rejects_misplaced_cell_fields() {
     );
     assert!(err, "a root-level source must be refused");
     assert!(text.contains("unknown field"), "{text}");
-    assert!(text.contains("source"), "{text}");
+    assert!(text.contains("cell_type"), "{text}");
     assert!(!top_level.exists(), "a refused create writes nothing");
 
     let typo = dir.join("typo.ipynb");
