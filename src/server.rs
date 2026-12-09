@@ -82,7 +82,7 @@ impl ServerHandler for Tpmcp {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(
                 env!("CARGO_PKG_NAME"),
-                env!("CARGO_PKG_VERSION"),
+                crate::version::VERSION,
             ))
             .with_instructions(
                 "Python and Jupyter/marimo notebook server. Read notebooks (Jupyter .ipynb and \

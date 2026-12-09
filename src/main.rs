@@ -3,10 +3,11 @@ use clap::Parser;
 use rmcp::{ServiceExt, transport::stdio};
 use tpmcp::server::{ToolSet, Tpmcp};
 use tpmcp::tools::OnStale;
+use tpmcp::version::VERSION;
 
 /// Python and Jupyter notebook MCP server.
 #[derive(Parser)]
-#[command(name = "tpmcp", version, about)]
+#[command(name = "tpmcp", version = VERSION, about)]
 struct Cli {
     /// Also expose generic Python/text file tools (py_read, py_write,
     /// py_edit, file_copy, file_move, file_delete). Off by default: coding

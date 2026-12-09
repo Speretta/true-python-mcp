@@ -23,3 +23,4 @@ pub mod server;
 pub mod stack;
 pub mod tools;
 pub mod ty;
+pub mod version;
