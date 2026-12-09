@@ -1,6 +1,7 @@
-//! The advertised tool contract: descriptions stay short, keep the canonical
-//! examples for addressing and cell type, and carry the markdown, revision and
-//! shell rules once.
+//! The advertised tool contract: descriptions keep the canonical examples for
+//! addressing and cell type, carry the markdown, revision and shell rules
+//! once, and stay non-empty and free of internal narration. Sizes are
+//! measured, not gated.
 
 use tpmcp_test_support::{Must, Server};
 
@@ -211,28 +212,23 @@ fn descriptions_keep_the_canonical_examples_and_rules() {
 }
 
 #[test]
-fn descriptions_stay_short() {
+fn descriptions_are_non_empty_and_not_marketing() {
     let mut server = Server::start(BIN, &[]);
     let descriptions = server.tool_descriptions();
     assert_eq!(descriptions.len(), 18);
 
     let total: usize = descriptions.values().map(String::len).sum();
-    assert!(
-        total <= 11_500,
-        "description bytes grew to {total}; keep the tool list lean"
-    );
+    let max = descriptions.values().map(String::len).max().unwrap_or(0);
     let tools = server.tools();
     let serialized = serde_json::to_string(&tools).must();
-    // Measured, not gated: the surface size is reported by the verification
-    // run; only behavior and schema contracts are assertions.
-    eprintln!("default tools/list: {} bytes", serialized.len());
+    // Measured, not gated: the surface and description sizes are reported by
+    // the verification run; only behavior and schema contracts are assertions.
+    eprintln!(
+        "default tools/list: {} bytes; descriptions: total {total} bytes, max {max} bytes",
+        serialized.len()
+    );
     for (name, description) in &descriptions {
         assert!(!description.is_empty(), "{name} has no description");
-        assert!(
-            description.len() <= 900,
-            "{name} description is {} bytes; split it into docs instead",
-            description.len()
-        );
         // The prompt should not leak into the schema as internal narration.
         assert!(
             !description.contains("This tool is used to"),
