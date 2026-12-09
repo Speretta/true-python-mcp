@@ -9,8 +9,8 @@ use serde::Deserialize;
 use crate::notebook::Format as NotebookFormat;
 use crate::render::{Detail, Format, WithOutputs};
 use crate::tools::{
-    CellType, IndexSchema, JsonArraySchema, JsonShape, OneOrManyItem, deserialize_opt_index,
-    deserialize_opt_json_or_string, excerpt,
+    CellType, IndexSchema, OneOrMany, OneOrManyItem, OneOrManySchema, deserialize_opt_index,
+    deserialize_opt_one_or_many, excerpt,
 };
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -123,11 +123,10 @@ pub struct NotebookCreateArgs {
     /// .ipynb Jupyter or .py marimo. A .md target is a conversion: use
     /// notebook_convert.
     pub path: PathBuf,
-    /// Initial cells: an array of objects, each
-    /// `{"cell_type": ..., "source": ...}`.
-    #[serde(default, deserialize_with = "deserialize_opt_json_or_string")]
-    #[schemars(with = "JsonArraySchema<NewCell>")]
-    pub cells: Option<Vec<NewCell>>,
+    /// Initial cells: one object or an array; a single item is treated as one element; each is `{cell_type, source}`.
+    #[serde(default, deserialize_with = "deserialize_opt_one_or_many")]
+    #[schemars(with = "OneOrManySchema<NewCell>")]
+    pub cells: Option<OneOrMany<NewCell>>,
     /// Override the format inferred from the extension: "jupyter" or "marimo".
     #[serde(default)]
     pub notebook_format: Option<NotebookFormat>,
@@ -147,6 +146,7 @@ pub struct NotebookCreateArgs {
 impl OneOrManyItem for NewCell {
     const FIELD: &'static str = "cells";
     const ITEM: &'static str = "an object with cell_type and source";
+    const SINGLE_TYPE: &'static str = "object";
     const EXAMPLE: &'static str = "{\"cell_type\": \"code\", \"source\": \"x = 1\\n\"} or \
         [{\"cell_type\": \"code\", \"source\": \"x = 1\\n\"}]";
 
@@ -160,44 +160,5 @@ impl OneOrManyItem for NewCell {
         serde_json::from_value(value).map_err(|error| {
             format!("not a cell object ({error}); use {{\"cell_type\": \"code\", \"source\": \"x = 1\\n\"}}")
         })
-    }
-}
-
-/// `cells` accepts a JSON array of cell objects or a string containing that
-/// array. A wrong element shape gets the accepted object form instead of
-/// serde's untagged/`Vec` message.
-impl JsonShape for Vec<NewCell> {
-    const FIELD: &'static str = "cells";
-    const EXPECTED: &'static str = "a JSON array of cell objects like {\"cell_type\": \
-        \"code\", \"source\": \"x = 1\\n\"}";
-    const EXAMPLE: &'static str = "[{\"cell_type\": \"code\", \"source\": \"x = 1\\n\"}]";
-
-    fn parse(value: serde_json::Value) -> Result<Self, String> {
-        let serde_json::Value::Array(items) = value else {
-            return Err(format!(
-                "got {}, which is not a JSON array",
-                excerpt(&value)
-            ));
-        };
-        let mut cells = Vec::with_capacity(items.len());
-        for (position, item) in items.into_iter().enumerate() {
-            if !matches!(item, serde_json::Value::Object(_)) {
-                return Err(format!(
-                    "array item {position} is {}, but each item must be an object with \
-                     cell_type and source",
-                    excerpt(&item)
-                ));
-            }
-            match serde_json::from_value::<NewCell>(item) {
-                Ok(cell) => cells.push(cell),
-                Err(error) => {
-                    return Err(format!(
-                        "array item {position} is not a cell object ({error}); use \
-                         {{\"cell_type\": \"code\", \"source\": \"x = 1\\n\"}}"
-                    ));
-                }
-            }
-        }
-        Ok(cells)
     }
 }

@@ -4,7 +4,8 @@
 //! One lock and one verified read cover the whole batch; entries are applied
 //! in memory in call order and the file is written at most once. The mode
 //! (`atomic`, `prefix`, `continue`) decides what a failure writes, and
-//! `dry_run` suppresses the write without changing the validation.
+//! `dry_run` suppresses the write without changing the validation. `applied`
+//! always means written; entries validated without a write are `validated`.
 
 use std::path::Path;
 
@@ -18,12 +19,13 @@ use crate::render::Format;
 use crate::tools::BatchMode;
 
 use super::format_hint::{self, BatchHint};
+use super::request::CellRef;
 
-/// One entry applied in memory, in batch order.
+/// One entry that passed validation and was applied in memory.
 pub(super) struct AppliedEntry {
     /// 0-based batch index.
     pub index: usize,
-    /// The resolved cell index, when the reference resolved.
+    /// The resolved cell index.
     pub cell: Option<usize>,
     /// Unified diff for this entry (empty for a no-op).
     pub diff: String,
@@ -47,19 +49,24 @@ pub(super) struct FailedEntry {
 
 /// What one apply pass produced.
 pub(super) struct BatchApply {
-    pub applied: Vec<AppliedEntry>,
+    /// Entries that passed and were applied in memory, in call order.
+    pub valid: Vec<AppliedEntry>,
     pub failed: Vec<FailedEntry>,
     pub not_attempted: Vec<usize>,
-    pub format_note: Option<BatchHint>,
+    /// Cells this pass changed in memory; the format note is computed from
+    /// them only after a write actually happened.
+    pub changed: Vec<usize>,
 }
 
 /// The batch outcome handed to the answer builder.
 pub(super) struct BatchOutcome {
-    /// The mode label echoed in the answer; `dry_run` when the shorthand was
-    /// used, otherwise the write policy's name.
-    pub mode_label: &'static str,
+    pub mode: BatchMode,
     pub dry_run: bool,
+    /// Entries persisted on disk. Empty when nothing was written.
     pub applied: Vec<AppliedEntry>,
+    /// Entries that passed in memory when nothing was written (atomic failure
+    /// or dry run).
+    pub validated: Vec<AppliedEntry>,
     pub failed: Vec<FailedEntry>,
     pub not_attempted: Vec<usize>,
     /// The new revision, or the verified current revision when nothing was
@@ -70,13 +77,25 @@ pub(super) struct BatchOutcome {
     pub format_note: Option<BatchHint>,
 }
 
+impl BatchOutcome {
+    /// Every entry succeeded: no failure and nothing left unattempted. A
+    /// partial prefix or continue batch is a transport success but not `ok`.
+    fn ok(&self) -> bool {
+        self.failed.is_empty() && self.not_attempted.is_empty()
+    }
+
+    /// A call that wrote nothing and failed at least once is an error result.
+    fn is_error(&self) -> bool {
+        !self.wrote && !self.failed.is_empty()
+    }
+}
+
 /// Run one batch under the path lock: verify the current revision, apply the
 /// entries in memory, and write at most once.
 pub(super) fn run_batch(
     path: &Path,
     revision: &str,
     mode: BatchMode,
-    mode_label: &'static str,
     dry_run: bool,
     total: usize,
     apply: impl FnOnce(&mut AnyNotebook) -> Result<BatchApply, Error>,
@@ -86,15 +105,15 @@ pub(super) fn run_batch(
         let mut notebook = crate::notebook::open(&snapshot.content)
             .map_err(|message| Error::parse(path, message))?;
         let BatchApply {
-            applied,
+            valid,
             failed,
             not_attempted,
-            format_note,
+            mut changed,
         } = apply(&mut notebook)?;
         let may_write = !dry_run
             && match mode {
                 BatchMode::Atomic => failed.is_empty(),
-                BatchMode::Prefix | BatchMode::Continue => !applied.is_empty(),
+                BatchMode::Prefix | BatchMode::Continue => !valid.is_empty(),
             };
         let serialized = notebook.serialize();
         let (revision, wrote) = if may_write && serialized != snapshot.content {
@@ -102,10 +121,19 @@ pub(super) fn run_batch(
         } else {
             (snapshot.revision.clone(), false)
         };
+        let format_note = wrote
+            .then(|| batch_format_note(path, &notebook, &mut changed))
+            .flatten();
+        let (applied, validated) = if wrote {
+            (valid, Vec::new())
+        } else {
+            (Vec::new(), valid)
+        };
         Ok(BatchOutcome {
-            mode_label,
+            mode,
             dry_run,
             applied,
+            validated,
             failed,
             not_attempted,
             revision,
@@ -125,11 +153,9 @@ pub(super) fn finish(
     verb: &str,
     outcome: BatchOutcome,
 ) -> CallToolResult {
-    let failed = !outcome.failed.is_empty();
-    let is_error = !outcome.wrote && failed;
     let summary = summary(verb, &outcome);
     let payload = payload(path, &summary, &outcome);
-    if is_error {
+    if outcome.is_error() {
         let mut result =
             CallToolResult::error(vec![ContentBlock::text(markdown(path, &summary, &outcome))]);
         result.structured_content = Some(payload);
@@ -144,22 +170,24 @@ pub(super) fn finish(
     }
 }
 
-/// One summary line naming the counts and what the write did.
+/// One summary line naming every count and what the write did.
 fn summary(verb: &str, outcome: &BatchOutcome) -> String {
     let applied = outcome.applied.len();
+    let validated = outcome.validated.len();
     let failed = outcome.failed.len();
     let skipped = outcome.not_attempted.len();
     let mut line = format!(
-        "{verb} {applied} of {} batch entr{} (0-based); applied: {applied}, failed: {failed}, \
-         not attempted: {skipped}",
+        "{verb} {} of {} batch entr{} (0-based); applied: {applied}, validated: {validated}, \
+         failed: {failed}, not attempted: {skipped}",
+        applied + validated,
         outcome.total,
         if outcome.total == 1 { "y" } else { "ies" }
     );
     if outcome.dry_run {
         line.push_str("; dry run, nothing was written");
     } else if outcome.wrote {
-        if failed > 0 {
-            line.push_str("; the successful entries were written");
+        if !outcome.failed.is_empty() || !outcome.not_attempted.is_empty() {
+            line.push_str("; the applied entries were written");
         }
     } else if failed > 0 {
         line.push_str("; nothing was written");
@@ -174,9 +202,13 @@ fn markdown(path: &Path, summary: &str, outcome: &BatchOutcome) -> String {
         "{summary}\npath: {}\nrevision: {}\nmode: {}\ndry_run: {}",
         path.display(),
         outcome.revision,
-        outcome.mode_label,
+        outcome.mode.as_str(),
         outcome.dry_run
     );
+    if !outcome.validated.is_empty() {
+        let entries = entry_list(&outcome.validated);
+        out.push_str(&format!("\nvalidated in memory (not written): {entries}"));
+    }
     if !outcome.failed.is_empty() {
         out.push_str("\nfailed entries:");
         for failed in &outcome.failed {
@@ -216,20 +248,15 @@ fn markdown(path: &Path, summary: &str, outcome: &BatchOutcome) -> String {
 }
 
 fn payload(path: &Path, summary: &str, outcome: &BatchOutcome) -> Value {
-    let is_error = !outcome.wrote && !outcome.failed.is_empty();
     let applied: Vec<Value> = outcome
         .applied
         .iter()
-        .map(|entry| {
-            let mut value = Map::new();
-            value.insert("index".into(), json!(entry.index));
-            value.insert("cell".into(), json!(entry.cell));
-            value.insert("diff".into(), json!(entry.diff));
-            for (key, extra) in &entry.extra {
-                value.insert(key.clone(), extra.clone());
-            }
-            Value::Object(value)
-        })
+        .map(|entry| entry_json(entry, true))
+        .collect();
+    let validated: Vec<Value> = outcome
+        .validated
+        .iter()
+        .map(|entry| entry_json(entry, false))
         .collect();
     let failed: Vec<Value> = outcome
         .failed
@@ -244,18 +271,19 @@ fn payload(path: &Path, summary: &str, outcome: &BatchOutcome) -> Value {
         })
         .collect();
     let mut value = json!({
-        "ok": !is_error,
+        "ok": outcome.ok(),
         "summary": summary,
         "path": path.display().to_string(),
         "revision": outcome.revision,
-        "mode": outcome.mode_label,
+        "mode": outcome.mode.as_str(),
         "dry_run": outcome.dry_run,
         "written": outcome.wrote,
         "applied": applied,
+        "validated": validated,
         "failed": failed,
         "not_attempted": outcome.not_attempted,
     });
-    if is_error {
+    if outcome.is_error() {
         value["error"] = json!("batch_failed");
     }
     if let Some(note) = &outcome.format_note {
@@ -264,8 +292,31 @@ fn payload(path: &Path, summary: &str, outcome: &BatchOutcome) -> Value {
     value
 }
 
-/// Check the changed code cells once each and build one aggregate note.
-pub(super) fn format_note(
+fn entry_json(entry: &AppliedEntry, include_diff: bool) -> Value {
+    let mut value = Map::new();
+    value.insert("index".into(), json!(entry.index));
+    value.insert("cell".into(), json!(entry.cell));
+    if include_diff {
+        value.insert("diff".into(), json!(entry.diff));
+    }
+    for (key, extra) in &entry.extra {
+        value.insert(key.clone(), extra.clone());
+    }
+    Value::Object(value)
+}
+
+/// The resolved integer of an index reference, used as a failure's cell when
+/// the reference itself did not resolve.
+pub(super) fn raw_cell(reference: &CellRef) -> Option<usize> {
+    match reference {
+        CellRef::Index(index) => usize::try_from(*index).ok(),
+        CellRef::Name(_) => None,
+    }
+}
+
+/// Check the changed code cells once each and build one aggregate note. Only
+/// called after a write, so a dry run or an atomic failure carries no note.
+fn batch_format_note(
     path: &Path,
     notebook: &AnyNotebook,
     changed: &mut Vec<usize>,
@@ -284,6 +335,14 @@ pub(super) fn format_note(
         })
         .collect();
     format_hint::check_many(path, &cells)
+}
+
+fn entry_list(entries: &[AppliedEntry]) -> String {
+    entries
+        .iter()
+        .map(|entry| format!("entry {} (cell {})", entry.index, cell_label(entry.cell)))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn cell_label(cell: Option<usize>) -> String {

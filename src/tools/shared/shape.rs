@@ -19,8 +19,6 @@
 //! refusal instead carries the exact expected shape and one corrected
 //! example, which is the corrective path without shared mutable state.
 
-use std::marker::PhantomData;
-
 use serde::Deserialize;
 use serde::de::Error as _;
 use serde_json::{Map, Value};
@@ -111,6 +109,7 @@ where
 /// `None`; a present value must be the expected shape (or a string containing
 /// it). An explicit `null` is refused rather than silently read as absent:
 /// the caller can omit the field to get the same default without guessing.
+#[cfg(test)]
 pub(crate) fn deserialize_opt_json_or_string<'de, D, T>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error>
@@ -138,30 +137,6 @@ where
     match Value::deserialize(deserializer)? {
         Value::Null => Ok(None),
         value => decode::<T>(value).map(Some).map_err(D::Error::custom),
-    }
-}
-
-/// The advertised schema for `Vec<T>` when the field also accepts a string
-/// containing the array: `type: ["array", "string"]` plus the item schema.
-/// The string form is one JSON text; the item schema still describes the
-/// decoded array.
-pub(crate) struct JsonArraySchema<T>(PhantomData<T>);
-
-impl<T: schemars::JsonSchema> schemars::JsonSchema for JsonArraySchema<T> {
-    fn schema_name() -> std::borrow::Cow<'static, str> {
-        format!("JsonArrayOf{}", T::schema_name()).into()
-    }
-
-    fn inline_schema() -> bool {
-        true
-    }
-
-    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        let items = generator.subschema_for::<T>();
-        schemars::json_schema!({
-            "type": ["array", "string"],
-            "items": items
-        })
     }
 }
 

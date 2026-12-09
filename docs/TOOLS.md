@@ -14,7 +14,8 @@ type and pass the text. Do not write `mo.md(...)`; tpmcp adds the wrapper. For
 a value computed at run time use a code cell whose source is `mo.md(f"...")`.
 A range that covers the entire cell body is a whole-cell replacement and
 normalizes a pasted `mo.md(...)` wrapper; a partial range is a literal patch
-and preserves its text.
+and preserves its text. Every `cells` field and both batch fields accept one
+item or an array; a single item is treated as one element.
 
 ## Batch edits
 
@@ -33,14 +34,18 @@ to the current cell as a no-op success.
 | `atomic` | Nothing. `cell_edit` stops at the first failure because later anchors may depend on earlier edits; `cell_set_source` validates every entry and reports every invalid one. | `cell_set_source.updates` |
 | `prefix` | The entries before the first failure; the answer names the failing index and the not-attempted entries. | |
 | `continue` | Every valid entry, applied against the evolving notebook. Only safe for independent entries; dependent edits must use `prefix` or `atomic`. | `cell_edit.edits` |
-| `dry_run` | Nothing; validates with the tool's default mode. The separate `dry_run: true` flag does the same with any mode. | |
 
-The batch answer carries `mode`, `applied` (with each entry's batch index,
-resolved cell and diff; `cell_set_source` adds bytes before/after and `no_op`),
-`failed`, `not_attempted`, the revision and `dry_run`. If nothing was written
-and at least one entry failed, the call is an error result; a partially written
-batch is a success that still carries the failures and the not-attempted
-indexes. The single-cell forms ignore `on_error`.
+`dry_run: true` suppresses the write under any of the three modes; it is not
+an `on_error` value. A dry run does not run the ruff format check.
+
+The batch answer carries `mode` (`atomic`, `prefix`, or `continue`), `applied`
+(entries actually written, with batch index, resolved cell and diff;
+`cell_set_source` adds bytes before/after and `no_op`), `validated` (entries
+that passed in memory when nothing was written, without diffs), `failed`,
+`not_attempted`, the revision, `written`, and `dry_run`. `ok` means every entry
+succeeded; a partial batch is a transport success with `ok: false`. If nothing
+was written and at least one entry failed, the call is an error result. The
+single-cell forms reject `on_error` and `dry_run`.
 
 ## Tools
 
@@ -48,7 +53,7 @@ indexes. The single-cell forms ignore `on_error`.
 | --- | --- |
 | `notebook_read` | Shows the cells of a notebook: as an outline, with line numbers, or with outputs; validation and lint findings can ride along. `detail="diff"` compares cell sources with a baseline from this session (`base="initial"`, `"last_read"`, or the initial or most recent read revision), matching by Jupyter id or marimo name and reporting changed, added and removed cells; `matched_by` is `id`, `name`, or `index`. JSON adds `source_bytes`, `ends_with_newline` and `eol` per cell. A file that is not a notebook (a `.md` export, a corrupt `.ipynb`) comes back as raw numbered text under a fallback marker instead of an error. |
 | `notebook_search` | Finds cells without reading the notebook: a text in cell sources and/or stored outputs, or just the cells that failed when the notebook ran, with the error and a capped traceback. |
-| `notebook_create` | Creates a new notebook from `cells` (`.ipynb` or marimo `.py`); `notebook_format` overrides the extension, `dependencies` and `requires_python` add a PEP 723 header to a marimo notebook. It never overwrites and never converts: a `.md` target points at `notebook_convert`. |
+| `notebook_create` | Creates a new notebook from `cells` (one object or an array; `.ipynb` or marimo `.py`); `notebook_format` overrides the extension, `dependencies` and `requires_python` add a PEP 723 header to a marimo notebook. It never overwrites and never converts: a `.md` target points at `notebook_convert`. |
 | `notebook_convert` | Copies or moves a notebook to another format or path. `to` (or the target extension) picks jupyter `.ipynb`, marimo `.py`, or markdown `.md`; a mismatch is an error. `mode="copy"` (default) writes the target and keeps the source; a same-format copy is byte-exact, a cross-format conversion reports what the target cannot carry in `warnings`. `mode="move"` requires `source_revision`, writes the target, runs the `notebook_check` structural checks on it (`verify`, default true), re-checks the source revision, and removes the source only when verification passed, the revision still matches, and warnings are empty or `allow_lossy=true`; a markdown export is not a verifiable notebook, so removing its source also needs `allow_lossy=true`. Otherwise the source is kept and `source_kept_reason` says why. An existing target is refused; `dry_run` converts in memory and writes nothing. JSON adds `target_format`, `cell_count`, `warnings`, `source_removed`, `verification`, `byte_exact`, and for a dry run `would_remove_source` plus a projected `revision`. |
 | `cell_edit` | Replaces a piece of text inside one cell (the single form), or many pieces with `edits` (the batch form, below). If the revision is stale but `old_string` still matches and the cell is addressed by its Jupyter id or marimo name, the single edit is rebased onto the current file (`rebased: true`); an index ref is refused, because a racing index may point at a different cell. Repeating an applied single edit answers `already_applied` without writing. When the written code cell is not a ruff format fixed point, the answer adds a format note naming the cell and `notebook_check` / `ruff_format` with `cells=[N]`. |
 | `cell_set_source` | Replaces a whole cell, or a line range in it (the single form), or many whole cells with `updates` (the batch form, below). `restore_initial: true` puts the whole cell back to the exact source bytes recorded by the first read in this session (trailing newline included); a cell added after that read is refused, and an id-less file matched by index says `matched_by: "index"`. A code-cell write that is not a ruff format fixed point carries the same format note as `cell_edit`. |
@@ -60,7 +65,7 @@ indexes. The single-cell forms ignore `on_error`.
 | `cell_update` | Changes cell properties in one call: type (code/markdown/raw), metadata (Jupyter only; the previous value comes back in the answer), cleared outputs, and/or a marimo cell name (an empty name clears it; exactly one cell, and only the `def` line changes). A type conversion discloses dropped outputs/attachments. |
 | `notebook_check` | Finds problems without changing anything: a broken notebook structure, merge conflict marks, marimo graph errors (two cells defining the same name, a cycle) or two cells sharing a cell name (a warning: addressing one of them by name is ambiguous). A separate report-only style section checks each code cell with the ruff formatter (nearest project config), reports the cell index and the exact diff for every cell it would change, and reports style unavailable rather than guessing when the formatter cannot check a cell. A session section lists the cells changed, added or removed since the first `notebook_read` of this server process, with source diffs. It never formats, writes or changes the revision. JSON adds `style` (`status`, `checked_cells`, `issue_count`, `issues`, `unavailable`) and, when a baseline exists, `session_changes`. |
 | `ruff_check` | Finds problems in any `.py`, `.pyi`, or `.ipynb` file (uses the nearest project ruff/pyproject config, falling back to the global user config). With `fix: true` it repairs the safe ones. |
-| `ruff_format` | Formats any `.py`, `.pyi`, or `.ipynb` file. Pass `cells` to format selected notebook cells in isolation (the per-cell fixed point a standalone checker validates). With `check: true` it only shows what would change. |
+| `ruff_format` | Formats any `.py`, `.pyi`, or `.ipynb` file. Pass `cells` (one reference or an array) to format selected notebook cells in isolation (the per-cell fixed point a standalone checker validates). With `check: true` it only shows what would change. |
 | `ty_check` | Type-checks any `.py`, `.pyi`, or `.ipynb` against annotations and imports (Astral's ty, compiled in; no interpreter, no subprocess). Pass `python` to check against a specific venv; otherwise auto-discovers it. Notebook diagnostics carry a 0-based `cell` index. Per-rule severities come from the project's `ty.toml` `[rules]` or `pyproject.toml` `[tool.ty.rules]` (`ignore`/`warn`/`error`); the answer names the config that applied and anything in it tpmcp did not honor. |
 | `py_docs` | Resolve a library symbol (function/method/class/attribute) to its signature, return type, parameters and docstring; fully local, no interpreter, no external API; pass `python` to target a specific venv. |
 | `py_module_members` | List a module's public members with one-line signatures and docstrings. |

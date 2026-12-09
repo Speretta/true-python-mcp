@@ -122,10 +122,11 @@ impl ServerHandler for Tpmcp {
                  a newer revision when the cell is addressed by id or name and old_string still \
                  matches; cell_set_source and every other mutation need the current revision, \
                  and the batch forms (cell_edit.edits, cell_set_source.updates) never rebase. \
-                 Batch on_error decides what a failed entry writes: atomic (stop, write \
-                 nothing), prefix (write the entries before the failure), continue (write every \
-                 valid entry); dry_run=true writes nothing. Defaults: edits continue, updates \
-                 atomic. file_copy, \
+                 Batch on_error decides what a failed entry writes: cell_edit atomic stops at \
+                 the first failure; cell_set_source atomic validates every entry; both write \
+                 nothing in atomic. prefix writes the entries before the failure; continue \
+                 writes every valid entry; dry_run=true writes nothing. Defaults: edits \
+                 continue, updates atomic. file_copy, \
                  file_move and file_delete take it optionally: without it they overwrite or \
                  delete unconditionally, like cp/mv/rm. A revision is `b3:` plus 16 lowercase \
                  hex characters (BLAKE3); an older bare 16-hex value is accepted, and a 64-hex \

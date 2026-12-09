@@ -52,6 +52,8 @@ fn one_update_object_is_one_batch_entry() {
     assert_eq!(sc["applied"][0]["old_bytes"], 6, "{sc}");
     assert_eq!(sc["applied"][0]["new_bytes"], 6, "{sc}");
     assert_eq!(sc["applied"][0]["no_op"], false, "{sc}");
+    assert_eq!(sc["validated"], json!([]), "{sc}");
+    assert_eq!(sc["ok"], true, "{sc}");
     assert!(std::fs::read_to_string(&path).must().contains("x = 9"));
 }
 
@@ -122,6 +124,9 @@ fn atomic_one_invalid_writes_nothing_and_reports_every_failure() {
     );
     assert_eq!(sc["mode"], "atomic", "{sc}");
     assert_eq!(sc["written"], false, "{sc}");
+    assert_eq!(sc["applied"], json!([]), "applied means written: {sc}");
+    assert_eq!(sc["validated"].as_array().must().len(), 1, "{sc}");
+    assert_eq!(sc["ok"], false, "{sc}");
     assert_eq!(sc["failed"].as_array().must().len(), 2, "{sc}");
     assert_eq!(sc["failed"][0]["index"], 1, "{sc}");
     assert_eq!(sc["failed"][1]["index"], 2, "{sc}");
@@ -148,8 +153,10 @@ fn atomic_modes_with_a_middle_failure() {
         json!({"path": path, "revision": revision, "format": "json", "updates": updates}),
     );
     assert!(err, "{text}");
-    assert_eq!(sc["applied"].as_array().must().len(), 2, "{sc}");
+    assert_eq!(sc["applied"], json!([]), "{sc}");
+    assert_eq!(sc["validated"].as_array().must().len(), 2, "{sc}");
     assert_eq!(sc["failed"][0]["index"], 1, "{sc}");
+    assert_eq!(sc["ok"], false, "{sc}");
     assert_eq!(bytes(&path), before);
 
     // prefix: writes entry 0 and stops at entry 1.
@@ -163,7 +170,9 @@ fn atomic_modes_with_a_middle_failure() {
     assert!(!err, "the prefix was written: {text}");
     assert_eq!(sc["written"], true, "{sc}");
     assert_eq!(sc["applied"].as_array().must().len(), 1, "{sc}");
+    assert_eq!(sc["validated"], json!([]), "{sc}");
     assert_eq!(sc["not_attempted"], json!([2]), "{sc}");
+    assert_eq!(sc["ok"], false, "{sc}");
     let raw = std::fs::read_to_string(&path).must();
     assert!(raw.contains("a = 10") && !raw.contains("c = 30"), "{raw}");
 
@@ -177,7 +186,9 @@ fn atomic_modes_with_a_middle_failure() {
     );
     assert!(!err, "{text}");
     assert_eq!(sc["applied"].as_array().must().len(), 2, "{sc}");
+    assert_eq!(sc["validated"], json!([]), "{sc}");
     assert_eq!(sc["failed"][0]["index"], 1, "{sc}");
+    assert_eq!(sc["ok"], false, "{sc}");
     let raw = std::fs::read_to_string(&path).must();
     assert!(raw.contains("a = 10") && raw.contains("c = 30"), "{raw}");
 }
@@ -196,9 +207,11 @@ fn an_identical_source_is_a_no_op_success() {
                "updates": {"cell": 0, "source": "a = 1\n"}}),
     );
     assert!(!err, "{text}");
-    assert_eq!(sc["applied"].as_array().must().len(), 1, "{sc}");
-    assert_eq!(sc["applied"][0]["no_op"], true, "{sc}");
+    assert_eq!(sc["applied"], json!([]), "{sc}");
+    assert_eq!(sc["validated"].as_array().must().len(), 1, "{sc}");
+    assert_eq!(sc["validated"][0]["no_op"], true, "{sc}");
     assert_eq!(sc["written"], false, "{sc}");
+    assert_eq!(sc["ok"], true, "{sc}");
     assert_eq!(sc["revision"].as_str().must(), revision, "{sc}");
     assert_eq!(bytes(&path), before, "a no-op never writes");
 }
@@ -228,6 +241,8 @@ fn dry_run_writes_nothing_in_every_mode() {
         assert_eq!(sc["mode"], mode, "{sc}");
         assert_eq!(sc["dry_run"], true, "{sc}");
         assert_eq!(sc["written"], false, "{sc}");
+        assert_eq!(sc["applied"], json!([]), "{sc}");
+        assert!(!sc["validated"].as_array().must().is_empty(), "{sc}");
         assert_eq!(bytes(&path), before, "{mode} dry run wrote nothing");
     }
 
@@ -238,6 +253,9 @@ fn dry_run_writes_nothing_in_every_mode() {
     );
     assert!(!err, "{text}");
     assert_eq!(sc["dry_run"], true, "{sc}");
+    assert_eq!(sc["applied"], json!([]), "{sc}");
+    assert_eq!(sc["validated"].as_array().must().len(), 3, "{sc}");
+    assert_eq!(sc["ok"], true, "{sc}");
     assert_eq!(bytes(&path), before);
 }
 
@@ -316,4 +334,41 @@ fn entry_source_and_source_file_are_exclusive() {
         assert!(err, "{entry} must be refused: {text}");
         assert_eq!(sc["failed"][0]["error"], "invalid_input", "{sc}");
     }
+}
+
+/// The single-cell form always writes; batch-only options are refused.
+#[test]
+fn single_form_rejects_batch_options() {
+    let dir = temp_dir("source-batch-options-single");
+    let path = dir.join("nb.ipynb");
+    let mut server = Server::start(BIN, &[]);
+    let revision = create_notebook(&mut server, &path, &["a = 1\n"]);
+    let before = bytes(&path);
+
+    for (dry_run, on_error) in [(true, Value::Null), (false, json!("atomic"))] {
+        let mut args = json!({"path": path, "revision": revision, "format": "json",
+                              "cell": 0, "source": "a = 2\n"});
+        if dry_run {
+            args["dry_run"] = json!(true);
+        }
+        if !on_error.is_null() {
+            args["on_error"] = on_error;
+        }
+        let (err, text, _) = server.call("cell_set_source", args);
+        assert!(
+            err,
+            "single cell_set_source must refuse batch options: {text}"
+        );
+        assert!(text.contains("apply to the batch form"), "{text}");
+        assert_eq!(bytes(&path), before);
+    }
+
+    let (err, text, _) = server.call(
+        "cell_set_source",
+        json!({"path": path, "revision": revision, "restore_initial": true,
+               "dry_run": true}),
+    );
+    assert!(err, "{text}");
+    assert!(text.contains("apply to the batch form"), "{text}");
+    assert_eq!(bytes(&path), before);
 }

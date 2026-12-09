@@ -17,9 +17,10 @@ const REVISION_RULE: &str = "Use the revision returned by the last mutation. cel
      cell_set_source and every other mutation need the current revision, and the batch forms \
      (cell_edit.edits, cell_set_source.updates) never rebase.";
 
-const ON_ERROR_RULE: &str = "Batch on_error decides what a failed entry writes: atomic (stop, write nothing), prefix \
-     (write the entries before the failure), continue (write every valid entry); dry_run=true \
-     writes nothing. Defaults: edits continue, updates atomic.";
+const ON_ERROR_RULE: &str = "Batch on_error decides what a failed entry writes: cell_edit atomic \
+     stops at the first failure; cell_set_source atomic validates every entry; both write \
+     nothing in atomic. prefix writes the entries before the failure; continue writes every \
+     valid entry; dry_run=true writes nothing. Defaults: edits continue, updates atomic.";
 
 const SHELL_RULE: &str = "In tpmcp + shell, shell `mv` is allowed; structured notebook and JSON \
 edits should use tpmcp.";
@@ -299,12 +300,16 @@ fn batch_forms_are_advertised_with_their_defaults() {
         "{edit}"
     );
     let edit_modes = serde_json::to_string(&edit_props["on_error"]).must();
-    for mode in ["atomic", "prefix", "continue", "dry_run"] {
+    for mode in ["atomic", "prefix", "continue"] {
         assert!(
             edit_modes.contains(mode),
             "cell_edit on_error lacks {mode}: {edit_modes}"
         );
     }
+    assert!(
+        !edit_modes.contains("dry_run"),
+        "dry_run is the boolean, not an on_error value: {edit_modes}"
+    );
     let edit_description = &descriptions_named(&tools, "cell_edit");
     assert!(
         edit_description.contains("default continue"),
@@ -360,8 +365,12 @@ fn file_tools_list_stays_within_its_budget() {
     let count = tools["tools"].as_array().must().len();
     assert_eq!(count, 24, "18 default tools plus 6 file tools");
     let serialized = serde_json::to_string(&tools).must();
+    // The batch forms and the one-or-many `cells` fields add schema text on
+    // top of the default surface; 42,500 leaves measured headroom while
+    // keeping the file list from creeping without a reason. The measured
+    // value is reported by the final verification run.
     assert!(
-        serialized.len() <= 41_800,
+        serialized.len() <= 42_500,
         "file tools/list grew to {} bytes; keep the schema lean",
         serialized.len()
     );

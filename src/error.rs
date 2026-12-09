@@ -70,6 +70,37 @@ pub enum Error {
         stale: bool,
     },
 
+    /// A batch `cell_edit` entry found no `old_string`. The anchor was
+    /// checked against the in-memory notebook after the earlier entries, so
+    /// the message never claims the file itself is at the supplied revision.
+    #[error(
+        "batch entry {entry}: old_string not found in cell {cell}. The anchor was checked \
+         against the in-memory notebook (earlier entries are applied only in memory); the \
+         file was not changed. Retrying with the same revision can repeat this failure; \
+         re-read and retry with the current revision.{detail}"
+    )]
+    BatchAnchorNotFound {
+        path: PathBuf,
+        entry: usize,
+        cell: usize,
+        /// The mode's note and the in-memory preview, starting with a newline.
+        detail: String,
+    },
+
+    /// A batch `cell_edit` entry found more than one occurrence and its
+    /// `replace_all` was not set.
+    #[error(
+        "batch entry {entry}: old_string occurs {occurrences} times in cell {cell} after the \
+         earlier entries (in memory; the file was not changed); add more context or set \
+         replace_all=true on the entry"
+    )]
+    BatchAnchorAmbiguous {
+        path: PathBuf,
+        entry: usize,
+        cell: usize,
+        occurrences: usize,
+    },
+
     /// A stale `cell_edit` was addressed by index. The anchor still matches,
     /// but a racing index may now name a different cell, so the edit is
     /// refused rather than applied to the wrong place.
@@ -254,8 +285,8 @@ impl Error {
             Self::NotFound { .. } => "not_found",
             Self::AlreadyExists { .. } => "already_exists",
             Self::Conflict { .. } | Self::StaleEditRefused { .. } => "conflict",
-            Self::AnchorNotFound { .. } => "anchor_not_found",
-            Self::AnchorAmbiguous { .. } => "anchor_ambiguous",
+            Self::AnchorNotFound { .. } | Self::BatchAnchorNotFound { .. } => "anchor_not_found",
+            Self::AnchorAmbiguous { .. } | Self::BatchAnchorAmbiguous { .. } => "anchor_ambiguous",
             Self::RebaseNeedsStableRef { .. } => "rebase_needs_stable_ref",
             Self::RebaseUnsafeReplaceAll { .. } => "rebase_unsafe_replace_all",
             Self::InvalidRevision { .. } => "invalid_revision",
@@ -295,6 +326,28 @@ impl Error {
                 obj.insert("expected_revision".into(), Value::String(expected.clone()));
                 obj.insert("current_revision".into(), Value::String(current.clone()));
                 obj.insert("rebase_refused".into(), Value::String("disabled".into()));
+            }
+            Self::BatchAnchorNotFound {
+                path, entry, cell, ..
+            } => {
+                obj.insert("path".into(), Value::String(path.display().to_string()));
+                obj.insert("batch".into(), Value::Bool(true));
+                obj.insert("entry".into(), json!(*entry));
+                obj.insert("cell".into(), json!(*cell));
+                obj.insert("anchor_status".into(), Value::String("not_found".into()));
+            }
+            Self::BatchAnchorAmbiguous {
+                path,
+                entry,
+                cell,
+                occurrences,
+            } => {
+                obj.insert("path".into(), Value::String(path.display().to_string()));
+                obj.insert("batch".into(), Value::Bool(true));
+                obj.insert("entry".into(), json!(*entry));
+                obj.insert("cell".into(), json!(*cell));
+                obj.insert("anchor_status".into(), Value::String("ambiguous".into()));
+                obj.insert("occurrences".into(), json!(*occurrences));
             }
             Self::AnchorNotFound {
                 path,

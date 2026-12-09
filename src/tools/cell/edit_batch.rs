@@ -18,18 +18,17 @@ use crate::tools::{
 
 use super::CellEditEntry;
 use super::batch::{self, AppliedEntry, BatchApply, FailedEntry};
-use super::request::{CellRef, resolve_index};
+use super::request::resolve_index;
 
 /// Apply every entry the mode allows. Nothing is written here; the caller
 /// decides whether the in-memory result lands on disk.
 pub(super) fn apply(
     path: &Path,
-    revision: &str,
     notebook: &mut AnyNotebook,
     edits: &[CellEditEntry],
     mode: BatchMode,
 ) -> BatchApply {
-    let mut applied = Vec::new();
+    let mut valid = Vec::new();
     let mut failed = Vec::new();
     let mut not_attempted = Vec::new();
     let mut changed = Vec::new();
@@ -39,11 +38,11 @@ pub(super) fn apply(
             .as_ref()
             .ok()
             .copied()
-            .or_else(|| raw_cell(&entry.cell));
-        let result = resolved.and_then(|cell| apply_one(path, revision, notebook, cell, entry));
+            .or_else(|| batch::raw_cell(&entry.cell));
+        let result = resolved.and_then(|cell| apply_one(path, notebook, index, cell, entry));
         match result {
             Ok((cell, diff)) => {
-                applied.push(AppliedEntry {
+                valid.push(AppliedEntry {
                     index,
                     cell: Some(cell),
                     diff,
@@ -65,12 +64,11 @@ pub(super) fn apply(
             }
         }
     }
-    let format_note = batch::format_note(path, notebook, &mut changed);
     BatchApply {
-        applied,
+        valid,
         failed,
         not_attempted,
-        format_note,
+        changed,
     }
 }
 
@@ -78,8 +76,8 @@ pub(super) fn apply(
 /// its entry diff.
 fn apply_one(
     path: &Path,
-    revision: &str,
     notebook: &mut AnyNotebook,
+    entry_index: usize,
     index: usize,
     entry: &CellEditEntry,
 ) -> Result<(usize, String), Error> {
@@ -94,23 +92,24 @@ fn apply_one(
     ) {
         Anchor::Matched => {}
         Anchor::NotFound { detail } => {
-            return Err(Error::AnchorNotFound {
+            let label = if entry_index == 0 {
+                "in-memory target:"
+            } else {
+                "in-memory target after earlier entries:"
+            };
+            return Err(Error::BatchAnchorNotFound {
                 path: path.to_path_buf(),
+                entry: entry_index,
                 cell: index,
-                detail,
-                expected: revision.to_string(),
-                current: revision.to_string(),
-                stale: false,
+                detail: detail.replacen("target content:", label, 1),
             });
         }
         Anchor::Ambiguous { occurrences } => {
-            return Err(Error::AnchorAmbiguous {
+            return Err(Error::BatchAnchorAmbiguous {
                 path: path.to_path_buf(),
+                entry: entry_index,
                 cell: index,
                 occurrences,
-                expected: revision.to_string(),
-                current: revision.to_string(),
-                stale: false,
             });
         }
     }
@@ -124,13 +123,4 @@ fn apply_one(
     let stored = notebook.cells()[index].source_text().into_owned();
     let diff = render::unified_diff(&source, &stored);
     Ok((index, diff))
-}
-
-/// The raw integer of an index reference, used as the failure's cell when the
-/// reference itself did not resolve.
-fn raw_cell(reference: &CellRef) -> Option<usize> {
-    match reference {
-        CellRef::Index(index) => usize::try_from(*index).ok(),
-        CellRef::Name(_) => None,
-    }
 }

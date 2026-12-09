@@ -20,6 +20,9 @@ pub(crate) trait OneOrManyItem: Sized + DeserializeOwned + schemars::JsonSchema 
     const FIELD: &'static str;
     /// The accepted single-item shape, e.g. "a cell reference (...)".
     const ITEM: &'static str;
+    /// The JSON type of one item, e.g. `object` or `integer`. The schema
+    /// also admits `array` (the many form) and `string` (the JSON-text form).
+    const SINGLE_TYPE: &'static str;
     /// One accepted call, e.g. `2 or [2, "d07cd600"]`.
     const EXAMPLE: &'static str;
 
@@ -43,6 +46,12 @@ pub(crate) trait OneOrManyItem: Sized + DeserializeOwned + schemars::JsonSchema 
 /// in call order; `Deref<Target = [T]>` keeps call sites reading like a slice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OneOrMany<T>(pub Vec<T>);
+
+impl<T> Default for OneOrMany<T> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
 
 impl<T> OneOrMany<T> {
     /// Consume the wrapper and return the items in call order.
@@ -176,7 +185,7 @@ fn accepted<T: OneOrManyItem>() -> String {
 /// items, or a string containing either JSON value.
 pub(crate) struct OneOrManySchema<T>(PhantomData<T>);
 
-impl<T: schemars::JsonSchema> schemars::JsonSchema for OneOrManySchema<T> {
+impl<T: OneOrManyItem> schemars::JsonSchema for OneOrManySchema<T> {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         format!("OneOrMany{}", T::schema_name()).into()
     }
@@ -188,11 +197,8 @@ impl<T: schemars::JsonSchema> schemars::JsonSchema for OneOrManySchema<T> {
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         let item = generator.subschema_for::<T>();
         schemars::json_schema!({
-            "anyOf": [
-                item.clone(),
-                {"type": "array", "items": item},
-                {"type": "string"}
-            ]
+            "type": [T::SINGLE_TYPE, "array", "string"],
+            "items": item
         })
     }
 }
@@ -213,6 +219,7 @@ mod tests {
     impl OneOrManyItem for Item {
         const FIELD: &'static str = "items";
         const ITEM: &'static str = "an object like {\"value\": 1}";
+        const SINGLE_TYPE: &'static str = "object";
         const EXAMPLE: &'static str = "{\"value\": 1} or [{\"value\": 1}]";
     }
 
@@ -255,6 +262,7 @@ mod tests {
     impl OneOrManyItem for Named {
         const FIELD: &'static str = "cells";
         const ITEM: &'static str = "a name";
+        const SINGLE_TYPE: &'static str = "string";
         const EXAMPLE: &'static str = "\"train_model\" or [\"train_model\"]";
 
         fn parse_item(value: serde_json::Value) -> Result<Self, String> {

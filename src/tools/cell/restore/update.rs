@@ -25,7 +25,9 @@ impl Tpmcp {
                        Jupyter id or marimo name). Omit it only to clear outputs everywhere \
                        (name needs one target). At least one property. A rename changes only the \
                        def name (decorators, async and annotations stay; an inline body is \
-                       refused). Returns the new revision. 0-based index, Jupyter id or marimo \
+                       refused). Conversions disclose dropped outputs; marimo wraps markdown in \
+                       mo.md(...). Returns the new revision. \
+                       0-based index, Jupyter id or marimo \
                        name; \"2\" falls back to an index. Example: {\"cells\": [2], \
                        \"clear_outputs\": true}.",
         annotations(

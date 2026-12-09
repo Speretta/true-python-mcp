@@ -11,13 +11,15 @@ release.
   replacements and `updates` for whole-cell replacements, each one object or
   an array. `on_error` chooses what a failure writes: `atomic` (nothing;
   `cell_edit` stops at the first failure, `cell_set_source` reports every
-  invalid entry), `prefix` (the entries before the failure), `continue`
-  (every valid entry), or `dry_run` (validate only). Defaults are `continue`
-  for edits and `atomic` for updates; a batch needs the current revision and
-  never rebases. The `cells` fields of `cell_delete`, `cell_insert`,
-  `cell_move` and `cell_update` now accept one reference/cell object or an
-  array, and every one-or-many field still accepts a JSON string containing
-  either form.
+  invalid entry), or `prefix` (the entries before the failure), or
+  `continue` (every valid entry). `dry_run: true` suppresses the write under
+  any mode. Defaults are `continue` for edits and `atomic` for updates; a
+  batch needs the current revision and never rebases. The `cells` fields of
+  `cell_delete`, `cell_insert`, `cell_move`, `cell_update`, `notebook_create`
+  and `ruff_format` now accept one reference/cell object or an array, and
+  every one-or-many field still accepts a JSON string containing either
+  form. A single-cell form rejects `on_error`/`dry_run`, and a batch answer
+  separates written `applied` entries from in-memory `validated` ones.
 
 - `notebook_convert` copies or moves a notebook to Jupyter, marimo, or
   markdown. `mode="copy"` is the default and keeps the source; a same-format
@@ -60,9 +62,16 @@ release.
 - `CellEditArgs` and `CellSetSourceArgs` gain `edits`/`updates`, `on_error`
   and `dry_run`, and the single-form fields (`cell`, `old_string`,
   `new_string`, `source`, `source_file`, `start_line`, `end_line`,
-  `restore_initial`) become optional at the wire level; a downstream struct
-  literal must add the new fields and wrap the optionals. Deserialized tool
-  arguments and the advertised tool count are unchanged.
+  `restore_initial`) become optional at the wire level. `CellInsertArgs`,
+  `CellDeleteArgs`, `CellMoveArgs` and `CellUpdateArgs` change their public
+  `cells` field type from `Option<Vec<T>>` to `Option<OneOrMany<T>>`.
+  `NotebookCreateArgs` and `RuffFormatArgs` change it the same way. The new
+  public types are `OneOrMany<T>`, `OnError`, `CellEditEntry` and
+  `CellSourceUpdate`; a downstream struct literal must add the new fields and
+  wrap the optionals. Deserialized tool arguments stay compatible: the array
+  and JSON-string forms are unchanged, every `cells` field still takes an
+  array, and a single item is the new additive spelling. The advertised tool
+  count is unchanged.
 
 - `notebook_create` is create-only: `from_path`, `source_revision`, and the
   `.md` export target are removed. Use `notebook_convert` for every

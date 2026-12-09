@@ -48,6 +48,12 @@ impl Tpmcp {
             if args.edits.is_some() {
                 return run_edit_batch(&args);
             }
+            if args.on_error.is_some() || args.dry_run {
+                return Err(Error::invalid_input(
+                    "on_error and dry_run apply to the batch form (edits); the single form has \
+                     one entry and always writes. Omit them, or pass edits",
+                ));
+            }
             let single = single_edit(&args)?;
             let outcome = fs::with_file_lock(&args.path, || edit_one_cell(&single, on_stale))?;
             let EditOutcome {
@@ -142,6 +148,12 @@ impl Tpmcp {
         blocking(move || {
             if let Some(updates) = args.updates.as_deref() {
                 return source_batch::run(&args, updates);
+            }
+            if args.on_error.is_some() || args.dry_run {
+                return Err(Error::invalid_input(
+                    "on_error and dry_run apply to the batch form (updates); the single form \
+                     has one entry and always writes. Omit them, or pass updates",
+                ));
             }
             if args.restore_initial {
                 return super::restore_initial::run(&args, &snapshots);
@@ -287,30 +299,24 @@ fn run_edit_batch(args: &CellEditArgs) -> Result<CallToolResult, Error> {
             "edits must not be empty: pass at least one edit object",
         ));
     }
-    if args.cell.is_some() || args.old_string.is_some() || args.new_string.is_some() {
+    if args.cell.is_some()
+        || args.old_string.is_some()
+        || args.new_string.is_some()
+        || args.replace_all
+    {
         return Err(Error::invalid_input(
-            "edits is the batch form: cell, old_string and new_string are the single form. Pass \
-             exactly one form",
+            "edits is the batch form: cell, old_string, new_string and replace_all are the \
+             single form, and replace_all is per entry in a batch. Pass exactly one form",
         ));
     }
-    let (mode, dry_run, mode_label) =
-        resolve_batch(args.on_error, args.dry_run, BatchMode::Continue);
+    let (mode, dry_run) = resolve_batch(args.on_error, args.dry_run, BatchMode::Continue);
     let outcome = batch::run_batch(
         &args.path,
         &args.revision,
         mode,
-        mode_label,
         dry_run,
         edits.len(),
-        |notebook| {
-            Ok(edit_batch::apply(
-                &args.path,
-                &args.revision,
-                notebook,
-                edits,
-                mode,
-            ))
-        },
+        |notebook| Ok(edit_batch::apply(&args.path, notebook, edits, mode)),
     )?;
     Ok(batch::finish(args.format, &args.path, "edited", outcome))
 }

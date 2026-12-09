@@ -14,7 +14,7 @@ use crate::render;
 use crate::tools::{BatchMode, resolve_batch, resolve_text_or_file};
 
 use super::batch::{self, AppliedEntry, BatchApply, FailedEntry};
-use super::request::{CellRef, resolve_index};
+use super::request::resolve_index;
 use super::{CellSetSourceArgs, CellSourceUpdate};
 
 /// Run the batch form: validate the shape, apply the entries in memory, and
@@ -40,22 +40,20 @@ pub(super) fn run(
              Pass exactly one form",
         ));
     }
-    let (mode, dry_run, mode_label) = resolve_batch(args.on_error, args.dry_run, BatchMode::Atomic);
+    let (mode, dry_run) = resolve_batch(args.on_error, args.dry_run, BatchMode::Atomic);
     let outcome = batch::run_batch(
         &args.path,
         &args.revision,
         mode,
-        mode_label,
         dry_run,
         updates.len(),
-        |notebook| apply(&args.path, notebook, updates, mode),
+        |notebook| apply(notebook, updates, mode),
     )?;
     Ok(batch::finish(args.format, &args.path, "updated", outcome))
 }
 
 /// Apply the entries the mode allows. The caller writes at most once.
 fn apply(
-    path: &std::path::Path,
     notebook: &mut AnyNotebook,
     updates: &[CellSourceUpdate],
     mode: BatchMode,
@@ -69,7 +67,7 @@ fn apply(
         .collect();
     refuse_duplicates(&resolutions)?;
 
-    let mut applied = Vec::new();
+    let mut valid = Vec::new();
     let mut failed = Vec::new();
     let mut not_attempted = Vec::new();
     let mut changed = Vec::new();
@@ -78,14 +76,14 @@ fn apply(
             .as_ref()
             .ok()
             .copied()
-            .or_else(|| raw_cell(&entry.cell));
+            .or_else(|| batch::raw_cell(&entry.cell));
         let result = resolved.and_then(|cell| apply_one(notebook, cell, entry));
         match result {
             Ok((cell, previous, stored, no_op)) => {
                 if !no_op {
                     changed.push(cell);
                 }
-                applied.push(AppliedEntry {
+                valid.push(AppliedEntry {
                     index,
                     cell: Some(cell),
                     diff: if no_op {
@@ -110,12 +108,11 @@ fn apply(
             }
         }
     }
-    let format_note = batch::format_note(path, notebook, &mut changed);
     Ok(BatchApply {
-        applied,
+        valid,
         failed,
         not_attempted,
-        format_note,
+        changed,
     })
 }
 
@@ -171,11 +168,4 @@ fn entry_fields(previous: &str, stored: &str, no_op: bool) -> Map<String, Value>
         json!(previous.ends_with('\n') != stored.ends_with('\n')),
     );
     extra
-}
-
-fn raw_cell(reference: &CellRef) -> Option<usize> {
-    match reference {
-        CellRef::Index(index) => usize::try_from(*index).ok(),
-        CellRef::Name(_) => None,
-    }
 }

@@ -68,13 +68,17 @@ rebase policy only outside a batch. `on_error` decides what a failure writes:
 | `atomic` | Write nothing. `cell_edit` stops at the failing entry because later anchors may depend on earlier edits; `cell_set_source` validates every entry and reports each invalid one. | `updates` |
 | `prefix` | Write the entries before the failure; report the failing index and the not-attempted entries. | |
 | `continue` | Attempt every entry against the evolving notebook and write the valid ones. Only independent entries are safe; dependent edits need `prefix` or `atomic`. | `edits` |
-| `dry_run` | Write nothing, with the default mode's validation. `dry_run: true` does the same with any explicit mode. | |
 
-If nothing was written and at least one entry failed, the call is an error
-result; otherwise a partial batch is a success carrying `applied`, `failed`
-and `not_attempted`. The single-cell forms ignore `on_error`. A batch
-`cell_edit` never answers `already_applied`: with the exact revision a missing
-`old_string` is `anchor_not_found`.
+`dry_run: true` suppresses the write under any of the three modes; it is not
+an `on_error` value. If nothing was written and at least one entry failed, the
+call is an error result; otherwise a partial batch is a success with `ok:
+false` carrying `applied`, `validated`, `failed` and `not_attempted`. `applied`
+lists only entries written to disk; a dry run or an atomic failure lists the
+validated entries under `validated` and writes nothing. The single-cell forms
+reject `on_error` and `dry_run`. A batch `cell_edit` never answers
+`already_applied`: with the exact revision a missing `old_string` is
+`anchor_not_found`, reported with the batch entry index and an in-memory
+target note, never as the file's content.
 
 When tpmcp runs beside a shell, shell `mv` is allowed; use tpmcp for
 structured notebook and JSON edits, because editing those files as text loses

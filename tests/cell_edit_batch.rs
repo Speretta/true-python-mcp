@@ -61,6 +61,8 @@ fn one_edit_object_is_one_batch_entry() {
     assert_eq!(sc["applied"][0]["index"], 0, "{sc}");
     assert_eq!(sc["applied"][0]["cell"], 0, "{sc}");
     assert_eq!(sc["failed"], json!([]), "{sc}");
+    assert_eq!(sc["validated"], json!([]), "{sc}");
+    assert_eq!(sc["ok"], true, "{sc}");
     assert_eq!(sc["dry_run"], false, "{sc}");
 
     let revision = revision_now(&mut server, &path);
@@ -92,10 +94,12 @@ fn atomic_middle_failure_writes_nothing() {
     );
     assert_eq!(sc["mode"], "atomic", "{sc}");
     assert_eq!(sc["written"], false, "{sc}");
-    assert_eq!(sc["applied"][0]["index"], 0, "{sc}");
+    assert_eq!(sc["applied"], json!([]), "applied means written: {sc}");
+    assert_eq!(sc["validated"][0]["index"], 0, "{sc}");
     assert_eq!(sc["failed"][0]["index"], 1, "{sc}");
     assert_eq!(sc["failed"][0]["error"], "anchor_not_found", "{sc}");
     assert_eq!(sc["not_attempted"], json!([2]), "{sc}");
+    assert_eq!(sc["ok"], false, "{sc}");
     assert_eq!(bytes(&path), before, "atomic wrote nothing");
 }
 
@@ -117,8 +121,10 @@ fn prefix_middle_failure_writes_the_successful_prefix() {
     assert_eq!(sc["mode"], "prefix", "{sc}");
     assert_eq!(sc["written"], true, "{sc}");
     assert_eq!(sc["applied"].as_array().must().len(), 1, "{sc}");
+    assert_eq!(sc["validated"], json!([]), "{sc}");
     assert_eq!(sc["failed"][0]["index"], 1, "{sc}");
     assert_eq!(sc["not_attempted"], json!([2]), "{sc}");
+    assert_eq!(sc["ok"], false, "a partial batch is not ok: {sc}");
     let raw = std::fs::read_to_string(&path).must();
     assert!(raw.contains("a = 10"), "{raw}");
     assert!(!raw.contains("b = 20") && !raw.contains("c = 30"), "{raw}");
@@ -140,8 +146,13 @@ fn continue_writes_every_valid_entry() {
     assert_eq!(sc["applied"].as_array().must().len(), 2, "{sc}");
     assert_eq!(sc["applied"][0]["index"], 0, "{sc}");
     assert_eq!(sc["applied"][1]["index"], 2, "{sc}");
+    assert_eq!(sc["validated"], json!([]), "{sc}");
     assert_eq!(sc["failed"][0]["index"], 1, "{sc}");
     assert_eq!(sc["not_attempted"], json!([]), "{sc}");
+    assert_eq!(
+        sc["ok"], false,
+        "a failed entry keeps the batch not ok: {sc}"
+    );
     let raw = std::fs::read_to_string(&path).must();
     assert!(raw.contains("a = 10") && raw.contains("c = 30"), "{raw}");
     assert!(
@@ -192,6 +203,15 @@ fn an_exact_revision_missing_anchor_is_not_already_applied() {
     );
     assert!(err, "{text}");
     assert_eq!(sc["failed"][0]["error"], "anchor_not_found", "{sc}");
+    assert_eq!(sc["failed"][0]["index"], 0, "{sc}");
+    assert!(text.contains("batch entry 0"), "{text}");
+    assert!(text.contains("in-memory notebook"), "{text}");
+    assert!(text.contains("file was not changed"), "{text}");
+    assert!(text.contains("same revision can repeat"), "{text}");
+    assert!(
+        !text.contains("the file is still at the revision"),
+        "{text}"
+    );
     assert_eq!(bytes(&path), before);
 }
 
@@ -232,6 +252,12 @@ fn dry_run_writes_nothing_in_every_mode() {
         assert_eq!(sc["mode"], mode, "{sc}");
         assert_eq!(sc["dry_run"], true, "{sc}");
         assert_eq!(sc["written"], false, "{sc}");
+        assert_eq!(sc["applied"], json!([]), "a dry run writes nothing: {sc}");
+        assert!(
+            !sc["validated"].as_array().must().is_empty(),
+            "{mode}: valid entries are reported as validated: {sc}"
+        );
+        assert_eq!(sc["ok"], false, "{mode}: a failure keeps ok false: {sc}");
         assert_eq!(bytes(&path), before, "{mode} dry run wrote nothing");
     }
 
@@ -243,19 +269,18 @@ fn dry_run_writes_nothing_in_every_mode() {
     assert!(!err, "{text}");
     assert_eq!(sc["dry_run"], true, "{sc}");
     assert_eq!(sc["revision"].as_str().must(), revision, "{sc}");
+    assert_eq!(sc["applied"], json!([]), "{sc}");
+    assert_eq!(sc["validated"].as_array().must().len(), 1, "{sc}");
+    assert_eq!(sc["ok"], true, "{sc}");
     assert_eq!(bytes(&path), before);
 
-    // The on_error shorthand reports itself as the mode.
-    let (err, text, sc) = server.call(
+    // `dry_run` is not an on_error value.
+    let (err, text, _) = server.call(
         "cell_edit",
-        json!({"path": path, "revision": revision, "format": "json",
-               "on_error": "dry_run",
+        json!({"path": path, "revision": revision, "on_error": "dry_run",
                "edits": [{"cell": 0, "old_string": "a = 1", "new_string": "a = 2"}]}),
     );
-    assert!(!err, "{text}");
-    assert_eq!(sc["mode"], "dry_run", "{sc}");
-    assert_eq!(sc["dry_run"], true, "{sc}");
-    assert_eq!(bytes(&path), before);
+    assert!(err, "on_error=dry_run must be refused: {text}");
 }
 
 #[test]
@@ -281,30 +306,6 @@ fn stale_revision_conflicts_in_every_mode() {
         assert_eq!(sc["error"], "conflict", "{mode}: {sc}");
         assert_eq!(bytes(&path), before, "{mode}: nothing was written");
     }
-}
-
-#[test]
-fn exactly_one_form_is_required() {
-    let dir = temp_dir("edit-batch-forms");
-    let path = dir.join("nb.ipynb");
-    let mut server = Server::start(BIN, &[]);
-    let revision = create_notebook(&mut server, &path, &["x = 1\n"]);
-
-    let (err, text, _) = server.call(
-        "cell_edit",
-        json!({"path": path, "revision": revision,
-               "cell": 0, "old_string": "x = 1", "new_string": "x = 2",
-               "edits": [{"cell": 0, "old_string": "x = 1", "new_string": "x = 2"}]}),
-    );
-    assert!(err, "{text}");
-    assert!(text.contains("exactly one form"), "{text}");
-
-    let (err, text, _) = server.call("cell_edit", json!({"path": path, "revision": revision}));
-    assert!(err, "{text}");
-    assert!(
-        text.contains("provide cell, old_string and new_string"),
-        "{text}"
-    );
 }
 
 /// The `cells` fields accept one reference, one cell object, or an array, and

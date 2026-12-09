@@ -22,7 +22,7 @@ use crate::server::Tpmcp;
 use crate::tools::blocking;
 use crate::tools::cell::CellRef;
 use crate::tools::{
-    JsonArraySchema, Snapshots, deserialize_opt_json_or_string, read_notebook, respond,
+    OneOrMany, OneOrManySchema, Snapshots, deserialize_opt_one_or_many, read_notebook, respond,
 };
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -51,12 +51,10 @@ pub struct RuffFormatArgs {
     /// Current revision; required unless check=true.
     #[serde(default)]
     pub revision: Option<String>,
-    /// Format only these Jupyter cells (0-based index or Jupyter id). Only code
-    /// cells are formatted; a selected markdown/raw cell is skipped and
-    /// reported. Not valid for .py files or marimo.
-    #[serde(default, deserialize_with = "deserialize_opt_json_or_string")]
-    #[schemars(with = "JsonArraySchema<CellRef>")]
-    pub cells: Option<Vec<CellRef>>,
+    /// Format only these Jupyter cells (0-based index or Jupyter id); one item or an array; a single item is treated as one element. Non-code cells are skipped and reported; .py and marimo are refused.
+    #[serde(default, deserialize_with = "deserialize_opt_one_or_many")]
+    #[schemars(with = "OneOrManySchema<CellRef>")]
+    pub cells: Option<OneOrMany<CellRef>>,
     /// "markdown" (default) or "json".
     #[serde(default)]
     pub format: Format,
