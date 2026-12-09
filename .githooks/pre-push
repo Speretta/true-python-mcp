@@ -28,6 +28,10 @@ else
     else
         # Rows after the two header lines whose name column is not a ruff_/ty_
         # lockstep crate are the outdated direct dependencies.
+        # salsa is intentionally pinned: ty 0.0.23 still implements the
+        # three-argument `cycle_initial`, while salsa 0.28.6+ requires four.
+        # The published ruff/ty train is already current at 0.0.23/0.17.6;
+        # remove this exception when that train moves.
         outdated_rows=
         line_number=0
         while IFS= read -r line; do
@@ -35,7 +39,7 @@ else
             [ "$line_number" -gt 2 ] || continue
             read -r crate_name _ <<<"$line"
             case "$crate_name" in
-                ruff_* | ty_* | '') continue ;;
+                ruff_* | ty_* | salsa | '') continue ;;
             esac
             outdated_rows="${outdated_rows:+$outdated_rows$'\n'}$line"
         done <<<"$outdated_table"
