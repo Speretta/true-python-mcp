@@ -8,30 +8,39 @@ use std::path::PathBuf;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use super::batch_args::{CellEditEntry, CellSourceUpdate};
 use super::resolve::CellRef;
 use crate::render::Format;
 use crate::tools::notebook::NewCell;
 use crate::tools::{
-    CellType, IndexSchema, JsonArraySchema, JsonNullableObjectSchema, SignedIndexSchema,
-    deserialize_index, deserialize_opt_index, deserialize_opt_json_or_string,
-    deserialize_opt_json_or_string_null_as_none, deserialize_opt_signed_index, excerpt,
+    CellType, IndexSchema, JsonNullableObjectSchema, NonEmptyTextSchema, OnError, OnErrorSchema,
+    OneOrMany, OneOrManySchema, SignedIndexSchema, deserialize_index, deserialize_opt_index,
+    deserialize_opt_json_or_string_null_as_none, deserialize_opt_one_or_many,
+    deserialize_opt_signed_index, excerpt,
 };
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CellEditArgs {
     /// Path to the notebook file.
     pub path: PathBuf,
-    /// Which cell: 2 (0-based index; negative from the end), "d07cd600"
-    /// (Jupyter id), or a marimo name; "2" is an index when no id or name matches.
-    pub cell: CellRef,
-    /// Exact text to find inside the cell source; unique unless replace_all.
-    #[schemars(length(min = 1))]
-    pub old_string: String,
-    /// Replacement text.
-    pub new_string: String,
-    /// Replace every occurrence instead of requiring uniqueness.
+    #[serde(default)]
+    pub cell: Option<CellRef>,
+    #[serde(default)]
+    #[schemars(with = "NonEmptyTextSchema")]
+    pub old_string: Option<String>,
+    #[serde(default)]
+    pub new_string: Option<String>,
     #[serde(default)]
     pub replace_all: bool,
+    /// Batch form; one item or an array; a single item is treated as one element.
+    #[serde(default, deserialize_with = "deserialize_opt_one_or_many")]
+    #[schemars(with = "OneOrManySchema<CellEditEntry>")]
+    pub edits: Option<OneOrMany<CellEditEntry>>,
+    #[serde(default)]
+    #[schemars(with = "OnErrorSchema")]
+    pub on_error: Option<OnError>,
+    #[serde(default)]
+    pub dry_run: bool,
     /// Current revision (from a read or the last mutation).
     pub revision: String,
     /// "markdown" (default) or "json".
@@ -43,31 +52,29 @@ pub struct CellEditArgs {
 pub struct CellSetSourceArgs {
     /// Path to the notebook file.
     pub path: PathBuf,
-    /// Which cell: 2 (0-based index; negative from the end), "d07cd600"
-    /// (Jupyter id), or a marimo name; "2" is an index when no id or name matches.
-    pub cell: CellRef,
-    /// New source: the whole cell, or the replacement for start_line..=end_line.
-    /// Mutually exclusive with source_file.
+    #[serde(default)]
+    pub cell: Option<CellRef>,
     #[serde(default)]
     pub source: Option<String>,
-    /// Read the new source from this file instead; mutually exclusive with source.
     #[serde(default)]
     pub source_file: Option<PathBuf>,
-    /// First 1-based line to replace; requires end_line. Omit both for the
-    /// whole cell. Integer or decimal string.
     #[serde(default, deserialize_with = "deserialize_opt_index")]
     #[schemars(with = "Option<IndexSchema>")]
     pub start_line: Option<usize>,
-    /// Last 1-based line to replace (inclusive); requires start_line. Integer
-    /// or decimal string.
     #[serde(default, deserialize_with = "deserialize_opt_index")]
     #[schemars(with = "Option<IndexSchema>")]
     pub end_line: Option<usize>,
-    /// Restore this cell's source exactly as it was at the first notebook_read
-    /// in this session. Mutually exclusive with source, source_file,
-    /// start_line and end_line.
     #[serde(default)]
     pub restore_initial: bool,
+    /// Batch form; one item or an array; a single item is treated as one element. Whole cells only; duplicate targets refused.
+    #[serde(default, deserialize_with = "deserialize_opt_one_or_many")]
+    #[schemars(with = "OneOrManySchema<CellSourceUpdate>")]
+    pub updates: Option<OneOrMany<CellSourceUpdate>>,
+    #[serde(default)]
+    #[schemars(with = "OnErrorSchema")]
+    pub on_error: Option<OnError>,
+    #[serde(default)]
+    pub dry_run: bool,
     /// Current revision (from a read or the last mutation).
     pub revision: String,
     /// "markdown" (default) or "json".
@@ -84,10 +91,10 @@ pub struct CellInsertArgs {
     #[serde(default, deserialize_with = "deserialize_opt_index")]
     #[schemars(with = "Option<IndexSchema>")]
     pub index: Option<usize>,
-    /// Cells to insert, in order. Mutually exclusive with the single-cell form.
-    #[serde(default, deserialize_with = "deserialize_opt_json_or_string")]
-    #[schemars(with = "JsonArraySchema<NewCell>")]
-    pub cells: Option<Vec<NewCell>>,
+    /// Cells to insert in order; one item or an array; a single item is treated as one element. Mutually exclusive with the single-cell form.
+    #[serde(default, deserialize_with = "deserialize_opt_one_or_many")]
+    #[schemars(with = "OneOrManySchema<NewCell>")]
+    pub cells: Option<OneOrMany<NewCell>>,
     /// Type of the new cell. Mutually exclusive with cells.
     #[serde(default)]
     pub cell_type: Option<CellType>,
@@ -108,12 +115,10 @@ pub struct CellInsertArgs {
 pub struct CellDeleteArgs {
     /// Path to the notebook file.
     pub path: PathBuf,
-    // The explicit-reference shape is carried by the tool description so the
-    // schema stays inside the advertised surface budget; the predicate fields
-    // below describe themselves.
-    #[serde(default, deserialize_with = "deserialize_opt_json_or_string")]
-    #[schemars(with = "JsonArraySchema<CellRef>")]
-    pub cells: Option<Vec<CellRef>>,
+    /// Cells to delete; one item or an array; a single item is treated as one element. Mutually exclusive with source_contains.
+    #[serde(default, deserialize_with = "deserialize_opt_one_or_many")]
+    #[schemars(with = "OneOrManySchema<CellRef>")]
+    pub cells: Option<OneOrMany<CellRef>>,
     /// FULL-source substring (Markdown and strings included); deletes every matching cell; not exact equality. Mutually exclusive with cells; dry_run=true previews.
     #[serde(default)]
     pub source_contains: Option<String>,
@@ -346,10 +351,10 @@ pub struct CellMoveArgs {
     /// Move this one cell. Mutually exclusive with `cells`.
     #[serde(default)]
     pub from: Option<CellRef>,
-    /// Move this block together in its current order. Mutually exclusive with `from`.
-    #[serde(default, deserialize_with = "deserialize_opt_json_or_string")]
-    #[schemars(with = "JsonArraySchema<CellRef>")]
-    pub cells: Option<Vec<CellRef>>,
+    /// Move this block in its current order; one item or an array; a single item is treated as one element. Not with `from`.
+    #[serde(default, deserialize_with = "deserialize_opt_one_or_many")]
+    #[schemars(with = "OneOrManySchema<CellRef>")]
+    pub cells: Option<OneOrMany<CellRef>>,
     /// 0-based after removing the moved cells; negative from the end.
     /// Integer or decimal string. Mutually exclusive with the anchors.
     #[serde(default, deserialize_with = "deserialize_opt_signed_index")]
@@ -395,10 +400,10 @@ pub struct CellDuplicateArgs {
 pub struct CellUpdateArgs {
     /// Path to the notebook file.
     pub path: PathBuf,
-    /// Which cells to update. Omit to target every code cell.
-    #[serde(default, deserialize_with = "deserialize_opt_json_or_string")]
-    #[schemars(with = "JsonArraySchema<CellRef>")]
-    pub cells: Option<Vec<CellRef>>,
+    /// Which cells to update; one item or an array; a single item is treated as one element. Omit to target every code cell.
+    #[serde(default, deserialize_with = "deserialize_opt_one_or_many")]
+    #[schemars(with = "OneOrManySchema<CellRef>")]
+    pub cells: Option<OneOrMany<CellRef>>,
     /// New cell type for the targeted cells.
     #[serde(default)]
     pub cell_type: Option<CellType>,

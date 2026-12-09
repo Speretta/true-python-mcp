@@ -90,8 +90,9 @@ impl ServerHandler for Tpmcp {
                  marimo .py) with notebook_read; never read them as raw JSON or Python. \
                  detail=outline lists cells by first source line only (bodies omitted), and \
                  notebook_search filters cells by content or failure; diagnostics attaches \
-                 validation and lint findings. Edit with cell_edit (surgical replacement) or \
-                 cell_set_source (whole cell or 1-based line range); cell_insert, \
+                 validation and lint findings. Edit with cell_edit (surgical replacement, or \
+                 batch edits) or cell_set_source (whole cell, 1-based line range, or batch \
+                 updates); cell_insert, \
                  cell_duplicate, cell_delete, cell_restore, cell_move and cell_update cover \
                  structure. A range that covers the entire cell body is a whole-cell \
                  replacement; a partial range is a literal patch. Address a cell by 0-based \
@@ -117,7 +118,14 @@ impl ServerHandler for Tpmcp {
                  ruff_check lints .py, .pyi and .ipynb (notebook diagnostics carry a 0-based \
                  cell index) and ruff_format formats them. Every mutating notebook, cell and \
                  analysis tool requires the current revision and returns the new one. Use the \
-                 revision returned by the last mutation; do not reuse an older one. file_copy, \
+                 revision returned by the last mutation. cell_edit may apply a single edit onto \
+                 a newer revision when the cell is addressed by id or name and old_string still \
+                 matches; cell_set_source and every other mutation need the current revision, \
+                 and the batch forms (cell_edit.edits, cell_set_source.updates) never rebase. \
+                 Batch on_error decides what a failed entry writes: atomic (stop, write \
+                 nothing), prefix (write the entries before the failure), continue (write every \
+                 valid entry); dry_run=true writes nothing. Defaults: edits continue, updates \
+                 atomic. file_copy, \
                  file_move and file_delete take it optionally: without it they overwrite or \
                  delete unconditionally, like cp/mv/rm. A revision is `b3:` plus 16 lowercase \
                  hex characters (BLAKE3); an older bare 16-hex value is accepted, and a 64-hex \

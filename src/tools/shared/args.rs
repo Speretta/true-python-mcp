@@ -176,6 +176,28 @@ impl schemars::JsonSchema for SignedIndexSchema {
     }
 }
 
+/// The advertised schema for a wire-optional but non-empty text field: the
+/// batch forms make the single-form `old_string` optional at the JSON level,
+/// while the value, when present, must be a non-empty string.
+pub(crate) struct NonEmptyTextSchema;
+
+impl schemars::JsonSchema for NonEmptyTextSchema {
+    fn schema_name() -> Cow<'static, str> {
+        "NonEmptyText".into()
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "minLength": 1
+        })
+    }
+}
+
 impl CellType {
     pub fn as_str(&self) -> &'static str {
         match self {

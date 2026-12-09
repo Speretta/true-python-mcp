@@ -16,6 +16,32 @@ A range that covers the entire cell body is a whole-cell replacement and
 normalizes a pasted `mo.md(...)` wrapper; a partial range is a literal patch
 and preserves its text.
 
+## Batch edits
+
+`cell_edit` and `cell_set_source` accept a batch form: `edits` for surgical
+replacements, `updates` for whole-cell replacements. Both take one item or an
+array; a single item is treated as one element, and a JSON string containing
+either form is also accepted. A batch needs the current revision and never
+rebases. `cell_edit.edits` entries run in array order against the evolving
+notebook, so several entries may target one cell and a later anchor sees the
+earlier edits; `cell_set_source.updates` replaces whole cells only, refuses a
+duplicate target (last-wins would be ambiguous), and treats a source identical
+to the current cell as a no-op success.
+
+| `on_error` | What a failure writes | Default |
+| --- | --- | --- |
+| `atomic` | Nothing. `cell_edit` stops at the first failure because later anchors may depend on earlier edits; `cell_set_source` validates every entry and reports every invalid one. | `cell_set_source.updates` |
+| `prefix` | The entries before the first failure; the answer names the failing index and the not-attempted entries. | |
+| `continue` | Every valid entry, applied against the evolving notebook. Only safe for independent entries; dependent edits must use `prefix` or `atomic`. | `cell_edit.edits` |
+| `dry_run` | Nothing; validates with the tool's default mode. The separate `dry_run: true` flag does the same with any mode. | |
+
+The batch answer carries `mode`, `applied` (with each entry's batch index,
+resolved cell and diff; `cell_set_source` adds bytes before/after and `no_op`),
+`failed`, `not_attempted`, the revision and `dry_run`. If nothing was written
+and at least one entry failed, the call is an error result; a partially written
+batch is a success that still carries the failures and the not-attempted
+indexes. The single-cell forms ignore `on_error`.
+
 ## Tools
 
 | Tool | What it does |
@@ -24,8 +50,8 @@ and preserves its text.
 | `notebook_search` | Finds cells without reading the notebook: a text in cell sources and/or stored outputs, or just the cells that failed when the notebook ran, with the error and a capped traceback. |
 | `notebook_create` | Creates a new notebook from `cells` (`.ipynb` or marimo `.py`); `notebook_format` overrides the extension, `dependencies` and `requires_python` add a PEP 723 header to a marimo notebook. It never overwrites and never converts: a `.md` target points at `notebook_convert`. |
 | `notebook_convert` | Copies or moves a notebook to another format or path. `to` (or the target extension) picks jupyter `.ipynb`, marimo `.py`, or markdown `.md`; a mismatch is an error. `mode="copy"` (default) writes the target and keeps the source; a same-format copy is byte-exact, a cross-format conversion reports what the target cannot carry in `warnings`. `mode="move"` requires `source_revision`, writes the target, runs the `notebook_check` structural checks on it (`verify`, default true), re-checks the source revision, and removes the source only when verification passed, the revision still matches, and warnings are empty or `allow_lossy=true`; a markdown export is not a verifiable notebook, so removing its source also needs `allow_lossy=true`. Otherwise the source is kept and `source_kept_reason` says why. An existing target is refused; `dry_run` converts in memory and writes nothing. JSON adds `target_format`, `cell_count`, `warnings`, `source_removed`, `verification`, `byte_exact`, and for a dry run `would_remove_source` plus a projected `revision`. |
-| `cell_edit` | Replaces a piece of text inside one cell. If the revision is stale but `old_string` still matches and the cell is addressed by its Jupyter id or marimo name, the edit is rebased onto the current file (`rebased: true`); an index ref is refused, because a racing index may point at a different cell. Repeating an applied edit answers `already_applied` without writing. When the written code cell is not a ruff format fixed point, the answer adds a format note naming the cell and `notebook_check` / `ruff_format` with `cells=[N]`. |
-| `cell_set_source` | Replaces a whole cell, or a line range in it. `restore_initial: true` puts the whole cell back to the exact source bytes recorded by the first read in this session (trailing newline included); a cell added after that read is refused, and an id-less file matched by index says `matched_by: "index"`. A code-cell write that is not a ruff format fixed point carries the same format note as `cell_edit`. |
+| `cell_edit` | Replaces a piece of text inside one cell (the single form), or many pieces with `edits` (the batch form, below). If the revision is stale but `old_string` still matches and the cell is addressed by its Jupyter id or marimo name, the single edit is rebased onto the current file (`rebased: true`); an index ref is refused, because a racing index may point at a different cell. Repeating an applied single edit answers `already_applied` without writing. When the written code cell is not a ruff format fixed point, the answer adds a format note naming the cell and `notebook_check` / `ruff_format` with `cells=[N]`. |
+| `cell_set_source` | Replaces a whole cell, or a line range in it (the single form), or many whole cells with `updates` (the batch form, below). `restore_initial: true` puts the whole cell back to the exact source bytes recorded by the first read in this session (trailing newline included); a cell added after that read is refused, and an id-less file matched by index says `matched_by: "index"`. A code-cell write that is not a ruff format fixed point carries the same format note as `cell_edit`. |
 | `cell_insert` | Adds a new cell (a fresh id and empty outputs/metadata); use `cell_move` to move an existing cell with its identity intact. |
 | `cell_delete` | Deletes cells permanently, either by explicit `cells` references or by one literal `source_contains` filter over every cell's full source (Markdown notes and string values included; outputs are not scanned). The two forms are mutually exclusive; an empty filter or no match is an error. A source delete needs `confirm: true`, and `dry_run: true` reports `would_delete` without writing. Both formats carry the full restore payload for every deleted cell: source plus id, metadata, outputs, execution_count and attachments (marimo: kind/name). The markdown answer embeds it in one fenced JSON block (the same `deleted` array the JSON answer returns) and keeps a header, brief source and outputs summary; pass one `deleted` entry to `cell_restore`. |
 | `cell_restore` | Puts a deleted cell back from exactly one `cell_delete` entry. Jupyter rebuilds every field (attachments included on markdown and raw cells) and reuses the id when it is still free; restoring a cell already present is a no-op, and an id taken by another cell reports `taken_id` and inserts a copy under a fresh id unless an identical cell already exists. A payload without `extra` restores a cell with empty outputs and metadata. marimo rebuilds an app code/markdown cell from the source and keeps its name (an identical cell under that name is the same no-op, a different one is refused, as is a setup/function/class block). Where no id can match (nbformat < 4.5, an id-less payload, an anonymous marimo cell) a retried restore duplicates and the answer warns. |

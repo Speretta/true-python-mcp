@@ -45,6 +45,17 @@ pub(super) fn run(
     args: &CellSetSourceArgs,
     snapshots: &Snapshots,
 ) -> Result<CallToolResult, Error> {
+    if args.updates.is_some() {
+        return Err(Error::invalid_input(
+            "restore_initial is the single-cell form: updates is the batch form. Pass exactly \
+             one form",
+        ));
+    }
+    let Some(cell) = args.cell.as_ref() else {
+        return Err(Error::invalid_input(
+            "restore_initial requires cell (the single-cell form)",
+        ));
+    };
     if args.source.is_some()
         || args.source_file.is_some()
         || args.start_line.is_some()
@@ -66,7 +77,7 @@ pub(super) fn run(
         notebook::open(&base.content).map_err(|message| Error::parse(&args.path, message))?;
     let ((index, cell_type, previous, restored, matched_by, exact), new_revision) =
         with_notebook_if_changed(&args.path, &args.revision, |notebook| {
-            let index = resolve_index(notebook.cells(), &args.cell)?;
+            let index = resolve_index(notebook.cells(), cell)?;
             let current_count = notebook.cells().len();
             let base_count = base_notebook.cells().len();
             let current = &notebook.cells()[index];

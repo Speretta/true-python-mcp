@@ -7,6 +7,18 @@ release.
 
 ### Added
 
+- `cell_edit` and `cell_set_source` take a batch form: `edits` for surgical
+  replacements and `updates` for whole-cell replacements, each one object or
+  an array. `on_error` chooses what a failure writes: `atomic` (nothing;
+  `cell_edit` stops at the first failure, `cell_set_source` reports every
+  invalid entry), `prefix` (the entries before the failure), `continue`
+  (every valid entry), or `dry_run` (validate only). Defaults are `continue`
+  for edits and `atomic` for updates; a batch needs the current revision and
+  never rebases. The `cells` fields of `cell_delete`, `cell_insert`,
+  `cell_move` and `cell_update` now accept one reference/cell object or an
+  array, and every one-or-many field still accepts a JSON string containing
+  either form.
+
 - `notebook_convert` copies or moves a notebook to Jupyter, marimo, or
   markdown. `mode="copy"` is the default and keeps the source; a same-format
   copy is byte-exact, a cross-format conversion reports what the target
@@ -44,6 +56,13 @@ release.
   write.
 
 ### Breaking changes
+
+- `CellEditArgs` and `CellSetSourceArgs` gain `edits`/`updates`, `on_error`
+  and `dry_run`, and the single-form fields (`cell`, `old_string`,
+  `new_string`, `source`, `source_file`, `start_line`, `end_line`,
+  `restore_initial`) become optional at the wire level; a downstream struct
+  literal must add the new fields and wrap the optionals. Deserialized tool
+  arguments and the advertised tool count are unchanged.
 
 - `notebook_create` is create-only: `from_path`, `source_revision`, and the
   `.md` export target are removed. Use `notebook_convert` for every

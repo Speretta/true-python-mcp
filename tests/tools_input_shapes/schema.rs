@@ -24,8 +24,26 @@ fn schemas_advertise_the_string_forms_and_keep_the_restore_entry_strict() {
         ("cell_delete", "cells"),
         ("cell_move", "cells"),
         ("cell_update", "cells"),
-        ("ruff_format", "cells"),
     ] {
+        let properties = &find(tool)["inputSchema"]["properties"][field];
+        let alternatives = properties["anyOf"].as_array().must();
+        assert!(
+            alternatives.iter().any(|schema| schema["type"] == "array"),
+            "{tool}.{field} advertises the array form: {properties}"
+        );
+        assert!(
+            alternatives.iter().any(|schema| schema["type"] == "string"),
+            "{tool}.{field} advertises the string form: {properties}"
+        );
+        assert!(
+            alternatives
+                .iter()
+                .any(|schema| schema.get("$ref").is_some()),
+            "{tool}.{field} advertises the single-item form: {properties}"
+        );
+    }
+    // These fields keep the array-or-string shape.
+    for (tool, field) in [("ruff_format", "cells"), ("notebook_create", "cells")] {
         let properties = &find(tool)["inputSchema"]["properties"];
         assert_eq!(
             properties[field]["type"],
@@ -33,10 +51,6 @@ fn schemas_advertise_the_string_forms_and_keep_the_restore_entry_strict() {
             "{tool}.{field} advertises both accepted forms"
         );
     }
-    assert_eq!(
-        find("notebook_create")["inputSchema"]["properties"]["cells"]["type"],
-        json!(["array", "string"])
-    );
     assert_eq!(
         find("cell_update")["inputSchema"]["properties"]["metadata"]["type"],
         json!(["object", "string", "null"])

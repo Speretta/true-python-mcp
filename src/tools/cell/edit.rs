@@ -1,4 +1,5 @@
-//! `cell_edit` and `cell_set_source`: source replacement on one cell.
+//! `cell_edit` and `cell_set_source`: source replacement on one cell, plus
+//! their batch forms (`edits` and `updates`).
 
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::CallToolResult;
@@ -11,40 +12,26 @@ use crate::notebook::{Cell, Notebook};
 use crate::render::{self, Detail, WithOutputs};
 use crate::server::Tpmcp;
 use crate::tools::{
-    Anchor, EditMode, OnStale, blocking, check_edit_request, classify_anchor, mutation_result,
-    replace_anchor, resolve_text_or_file, with_notebook,
+    BatchMode, blocking, mutation_result, resolve_batch, resolve_text_or_file, with_notebook,
 };
 
-use super::format_hint::{self, FormatHint};
-use super::request::{is_stable_ref, resolve_index};
-use super::{CellEditArgs, CellSetSourceArgs, preview_line};
-
-/// What one `cell_edit` call did, in the terms the ledger records.
-struct EditOutcome {
-    index: usize,
-    diff: String,
-    revision: String,
-    base_revision: String,
-    previous_revision: String,
-    rebased: bool,
-    already_applied: bool,
-    anchor_status: &'static str,
-    format_hint: Option<FormatHint>,
-}
+use super::edit_single::{EditOutcome, edit_one_cell, single_edit};
+use super::format_hint;
+use super::request::resolve_index;
+use super::{CellEditArgs, CellSetSourceArgs, batch, edit_batch, preview_line, source_batch};
 
 #[tool_router(router = cell_edit_router, vis = "pub")]
 impl Tpmcp {
     #[tool(
         title = "Edit Cell",
-        description = "Surgically replace exact old_string with new_string inside one cell: \
-                       like an editor's edit tool. old_string must be non-empty and unique \
-                       unless replace_all is set. Returns a unified diff and the new revision; \
-                       outputs and metadata are preserved. Address by 0-based index, Jupyter id or marimo \
-                       name; \"2\" falls back to an index. If another writer may change the file \
-                       between your read and this call, address the cell by id or name; a single \
-                       sequential call may use an index. A code write that is not a ruff format \
-                       fixed point gets a format note. Example: {\"cell\": 2, \
-                       \"old_string\": \"x = 1\", \"new_string\": \"x = 2\"}.",
+        description = "Replace exact old_string with new_string in one cell. old_string \
+                       must be non-empty and unique unless replace_all is set. Returns a unified \
+                       diff and the new revision. Address by 0-based index, Jupyter id or marimo \
+                       name; \"2\" falls back to an index. Batch: edits applies many edits at the \
+                       current revision (never rebases) \
+                       with on_error=atomic|prefix|continue (default continue; dry_run=true \
+                       writes nothing). Example: {\"cell\": 2, \"old_string\": \"x = 1\", \
+                       \"new_string\": \"x = 2\"}.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -58,7 +45,11 @@ impl Tpmcp {
     ) -> Result<CallToolResult, Error> {
         let on_stale = self.on_stale();
         blocking(move || {
-            let outcome = fs::with_file_lock(&args.path, || edit_one_cell(&args, on_stale))?;
+            if args.edits.is_some() {
+                return run_edit_batch(&args);
+            }
+            let single = single_edit(&args)?;
+            let outcome = fs::with_file_lock(&args.path, || edit_one_cell(&single, on_stale))?;
             let EditOutcome {
                 index,
                 diff,
@@ -122,19 +113,20 @@ impl Tpmcp {
 
     #[tool(
         title = "Set Cell Source",
-        description = "Set one cell's source: the whole cell, or the 1-based inclusive range \
-                       start_line..=end_line (notebook_read detail=full shows line numbers). A \
-                       range that covers the entire cell body is a whole-cell replacement; a \
-                       partial range is a literal patch. Provide source inline or via \
-                       source_file; restore_initial=true restores the exact first-read bytes \
-                       (mutually exclusive with source). A code write that is not a ruff format \
-                       fixed point gets a format note. Returns the new cell source and \
-                       revision; outputs and metadata are preserved. Address by 0-based index, \
-                       Jupyter id or marimo name; \"2\" falls back to an index. Markdown cells \
-                       take raw Markdown text: choose the markdown cell type and pass the text. \
-                       Do not write `mo.md(...)`; tpmcp adds the wrapper. For a computed value, \
-                       use a code cell whose source is `mo.md(f\"...\")`. Example: {\"cell\": 2, \
-                       \"source\": \"# Title\"}.",
+        description = "Set one cell's source or a 1-based line range. A range that covers the \
+                       entire cell body is a \
+                       whole-cell replacement; a partial range is a literal patch. source or \
+                       source_file supplies the text; restore_initial restores the first-read \
+                       bytes. Batch: updates \
+                       replaces many whole cells at the current revision (never rebases) with \
+                       on_error=atomic|prefix|continue (default atomic; dry_run=true writes \
+                       nothing). Returns the new revision. Address by 0-based index, Jupyter id \
+                       or marimo name; \"2\" \
+                       falls back to an index. Markdown cells take raw Markdown text: choose \
+                       the markdown cell type and pass the text. Do not write `mo.md(...)`; \
+                       tpmcp adds the wrapper. For a computed value, use a code cell whose \
+                       source is `mo.md(f\"...\")`. Example: {\"cell\": 2, \"source\": \
+                       \"# Title\"}.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -148,18 +140,27 @@ impl Tpmcp {
     ) -> Result<CallToolResult, Error> {
         let snapshots = self.snapshots();
         blocking(move || {
+            if let Some(updates) = args.updates.as_deref() {
+                return source_batch::run(&args, updates);
+            }
             if args.restore_initial {
                 return super::restore_initial::run(&args, &snapshots);
             }
+            let cell = args.cell.as_ref().ok_or_else(|| {
+                Error::invalid_input(
+                    "provide cell, source/source_file and revision (the single form) or updates \
+                     (the batch form)",
+                )
+            })?;
             let incoming = resolve_text_or_file(
-                args.source,
+                args.source.clone(),
                 args.source_file.as_deref(),
                 "source",
                 "source_file",
             )?;
             let ((index, cell_type, previous, source), new_revision) =
                 with_notebook(&args.path, &args.revision, |notebook| {
-                    let index = resolve_index(notebook.cells(), &args.cell)?;
+                    let index = resolve_index(notebook.cells(), cell)?;
                     // The old bytes are part of the answer: a caller replacing
                     // a cell needs to see whether the new source kept the
                     // trailing newline, not just its line count.
@@ -170,12 +171,12 @@ impl Tpmcp {
                     // partial range keeps the literal patch contract.
                     let current_lines = fs::logical_lines(&previous).len();
                     let (whole_body, updated) = match (args.start_line, args.end_line) {
-                        (None, None) => (true, incoming),
+                        (None, None) => (true, incoming.clone()),
                         (Some(start), Some(end))
                             if start <= end && current_lines > 0 && start == 1
                                 && end == current_lines =>
                         {
-                            (true, incoming)
+                            (true, incoming.clone())
                         }
                         (Some(start), Some(end)) => {
                             let updated = fs::replace_line_range(
@@ -278,131 +279,38 @@ impl Tpmcp {
     }
 }
 
-/// The `cell_edit` body inside the path lock. One read yields the content,
-/// its revision and the pre-read stat; the anchor is checked against that
-/// same snapshot; the write happens only after every check passed.
-///
-/// A stale caller revision is not automatically an error: when
-/// `on_stale = rebase`, the cell is addressed by a Jupyter id or marimo name,
-/// the anchor matches, and `replace_all` is off, the edit is applied onto the
-/// current file and reported as `rebased`. The verified stamp records the
-/// revision that was actually edited, so the pre-rename recheck stays
-/// correct.
-fn edit_one_cell(args: &CellEditArgs, on_stale: OnStale) -> Result<EditOutcome, Error> {
-    let base_revision = fs::normalize_revision(&args.path, &args.revision)?;
-    let read = fs::read_stamped(&args.path)?;
-    let previous_revision = read.snapshot.revision.clone();
-    let rev_ok = previous_revision == base_revision;
-    let mut notebook = crate::notebook::open(&read.snapshot.content)
-        .map_err(|message| Error::parse(&args.path, message))?;
-    let index = resolve_index(notebook.cells(), &args.cell)?;
-    check_edit_request(&args.old_string, &args.new_string, &format!("cell {index}"))?;
-    let source = notebook.cells()[index].source_text().into_owned();
-    let anchor = classify_anchor(
-        &source,
-        &args.old_string,
-        args.replace_all,
-        EditMode::CellBody,
-    );
-    match anchor {
-        Anchor::NotFound { detail } => {
-            // Idempotency applies only to a STALE revision: another writer
-            // may have applied the same edit since the caller read. With a
-            // fresh revision the caller is looking at the current file, so a
-            // missing anchor is a real miss and already_applied would mask it.
-            // Nothing is written here, so this answer cannot lose a
-            // concurrent edit.
-            if !rev_ok && !args.new_string.is_empty() && source.contains(&args.new_string) {
-                return Ok(EditOutcome {
-                    index,
-                    diff: String::new(),
-                    revision: previous_revision.clone(),
-                    base_revision,
-                    previous_revision,
-                    rebased: false,
-                    already_applied: true,
-                    anchor_status: "not_found",
-                    format_hint: None,
-                });
-            }
-            return Err(Error::AnchorNotFound {
-                path: args.path.clone(),
-                cell: index,
-                detail,
-                expected: base_revision,
-                current: previous_revision,
-                stale: !rev_ok,
-            });
-        }
-        Anchor::Ambiguous { occurrences } => {
-            return Err(Error::AnchorAmbiguous {
-                path: args.path.clone(),
-                cell: index,
-                occurrences,
-                expected: base_revision,
-                current: previous_revision,
-                stale: !rev_ok,
-            });
-        }
-        Anchor::Matched => {}
+/// The batch `cell_edit` branch: exactly one form, current revision only.
+fn run_edit_batch(args: &CellEditArgs) -> Result<CallToolResult, Error> {
+    let edits = args.edits.as_deref().unwrap_or_default();
+    if edits.is_empty() {
+        return Err(Error::invalid_input(
+            "edits must not be empty: pass at least one edit object",
+        ));
     }
-    if !rev_ok {
-        if on_stale == OnStale::Conflict {
-            return Err(Error::StaleEditRefused {
-                path: args.path.clone(),
-                expected: base_revision,
-                current: previous_revision,
-            });
-        }
-        if !is_stable_ref(notebook.cells(), &args.cell, index) {
-            return Err(Error::RebaseNeedsStableRef {
-                path: args.path.clone(),
-                cell: index,
-                expected: base_revision,
-                current: previous_revision,
-            });
-        }
-        if args.replace_all {
-            return Err(Error::RebaseUnsafeReplaceAll {
-                path: args.path.clone(),
-                expected: base_revision,
-                current: previous_revision,
-            });
-        }
+    if args.cell.is_some() || args.old_string.is_some() || args.new_string.is_some() {
+        return Err(Error::invalid_input(
+            "edits is the batch form: cell, old_string and new_string are the single form. Pass \
+             exactly one form",
+        ));
     }
-    let updated = replace_anchor(
-        &source,
-        &args.old_string,
-        &args.new_string,
-        args.replace_all,
-    );
-    notebook.set_source(index, &updated)?;
-    // Report the bytes actually stored, not the pre-mutation request: a
-    // format normalization must never make the answer disagree with the file.
-    let stored = notebook.cells()[index].source_text().into_owned();
-    let diff = render::unified_diff(&source, &stored);
-    let serialized = notebook.serialize();
-    let revision = if serialized == read.snapshot.content {
-        // No-op: never rewrite, so an untouched file keeps its mtime and the
-        // flow consumes no stamp.
-        previous_revision.clone()
-    } else {
-        fs::record_stamp(&args.path, &read);
-        fs::write(&args.path, &serialized)?
-    };
-    let cell_type = notebook.cells()[index].cell_type.clone();
-    let hint = (revision != previous_revision)
-        .then(|| format_hint::check(&args.path, index, &cell_type, &stored))
-        .flatten();
-    Ok(EditOutcome {
-        index,
-        diff,
-        revision,
-        base_revision,
-        previous_revision,
-        rebased: !rev_ok,
-        already_applied: false,
-        anchor_status: "matched",
-        format_hint: hint,
-    })
+    let (mode, dry_run, mode_label) =
+        resolve_batch(args.on_error, args.dry_run, BatchMode::Continue);
+    let outcome = batch::run_batch(
+        &args.path,
+        &args.revision,
+        mode,
+        mode_label,
+        dry_run,
+        edits.len(),
+        |notebook| {
+            Ok(edit_batch::apply(
+                &args.path,
+                &args.revision,
+                notebook,
+                edits,
+                mode,
+            ))
+        },
+    )?;
+    Ok(batch::finish(args.format, &args.path, "edited", outcome))
 }

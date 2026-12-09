@@ -21,16 +21,13 @@ impl Tpmcp {
         description = "Change cell properties: type (code, markdown, raw), metadata (Jupyter \
                        only; full replace, previous value returned), clear outputs (Jupyter only), \
                        and/or a marimo name \
-                       (\"\" clears it to def _()). cells is always an array (index, Jupyter id \
-                       or marimo name), even for one; omit it only to clear outputs everywhere \
+                       (\"\" clears it to def _()). cells: one reference or an array (index, \
+                       Jupyter id or marimo name). Omit it only to clear outputs everywhere \
                        (name needs one target). At least one property. A rename changes only the \
                        def name (decorators, async and annotations stay; an inline body is \
-                       refused). Jupyter conversions disclose dropped outputs; markdown/raw to \
-                       code refuses to drop attachments unless drop_attachments=true. marimo \
-                       converts code to markdown (wrapping the source in mo.md(...)) and back. \
-                       Returns the new revision. 0-based index, Jupyter id or marimo name; \"2\" \
-                       falls back to an index. Example: {\"cells\": [2], \"clear_outputs\": \
-                       true}.",
+                       refused). Returns the new revision. 0-based index, Jupyter id or marimo \
+                       name; \"2\" falls back to an index. Example: {\"cells\": [2], \
+                       \"clear_outputs\": true}.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,

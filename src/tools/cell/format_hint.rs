@@ -49,3 +49,55 @@ impl FormatHint {
         })
     }
 }
+
+/// The aggregate hint for one batch: every changed code cell ruff would
+/// reformat, named in one note instead of one note per entry.
+pub(super) struct BatchHint {
+    pub cells: Vec<usize>,
+}
+
+/// Check the changed code cells of a batch. The caller passes at most one
+/// entry per cell, so a cell edited several times is checked once.
+pub(super) fn check_many(path: &Path, cells: &[(usize, String, String)]) -> Option<BatchHint> {
+    let failing: Vec<usize> = cells
+        .iter()
+        .filter(|(index, cell_type, source)| check(path, *index, cell_type, source).is_some())
+        .map(|(index, _, _)| *index)
+        .collect();
+    (!failing.is_empty()).then_some(BatchHint { cells: failing })
+}
+
+impl BatchHint {
+    /// The markdown note appended to the batch answer.
+    pub(super) fn markdown(&self) -> String {
+        let list = self.cell_list();
+        if let [cell] = self.cells.as_slice() {
+            return format!(
+                "format note: cell {cell} is not a ruff format fixed point; run notebook_check \
+                 to see the diff, or ruff_format with cells=[{cell}] to fix it"
+            );
+        }
+        format!(
+            "format note: cells {list} are not a ruff format fixed point; run notebook_check to \
+             see the diffs, or ruff_format with cells=[{list}] to fix them"
+        )
+    }
+
+    /// The JSON object attached to the batch answer.
+    pub(super) fn json(&self) -> serde_json::Value {
+        let list = self.cell_list();
+        serde_json::json!({
+            "cells": self.cells,
+            "ruff_format_fixed_point": false,
+            "suggestion": format!("notebook_check or ruff_format with cells=[{list}]"),
+        })
+    }
+
+    fn cell_list(&self) -> String {
+        self.cells
+            .iter()
+            .map(|cell| cell.to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}

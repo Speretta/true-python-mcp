@@ -12,8 +12,14 @@ const MARKDOWN_RULE: &str = "Markdown cells take raw Markdown text: choose the m
 type and pass the text. Do not write `mo.md(...)`; tpmcp adds the wrapper. For a computed \
 value, use a code cell whose source is `mo.md(f\"...\")`.";
 
-const REVISION_RULE: &str =
-    "Use the revision returned by the last mutation; do not reuse an older one.";
+const REVISION_RULE: &str = "Use the revision returned by the last mutation. cell_edit may apply a single edit onto a \
+     newer revision when the cell is addressed by id or name and old_string still matches; \
+     cell_set_source and every other mutation need the current revision, and the batch forms \
+     (cell_edit.edits, cell_set_source.updates) never rebase.";
+
+const ON_ERROR_RULE: &str = "Batch on_error decides what a failed entry writes: atomic (stop, write nothing), prefix \
+     (write the entries before the failure), continue (write every valid entry); dry_run=true \
+     writes nothing. Defaults: edits continue, updates atomic.";
 
 const SHELL_RULE: &str = "In tpmcp + shell, shell `mv` is allowed; structured notebook and JSON \
 edits should use tpmcp.";
@@ -145,6 +151,7 @@ fn descriptions_keep_the_canonical_examples_and_rules() {
     // The revision rule lives in the instructions, not in every description.
     let instructions = server.instructions();
     assert!(instructions.contains(REVISION_RULE), "{instructions}");
+    assert!(instructions.contains(ON_ERROR_RULE), "{instructions}");
     assert!(instructions.contains(MARKDOWN_RULE), "{instructions}");
     assert!(instructions.contains(SHELL_RULE), "{instructions}");
     assert!(instructions.contains(WHOLE_RANGE_RULE), "{instructions}");
@@ -209,7 +216,7 @@ fn descriptions_stay_short() {
     let tools = server.tools();
     let serialized = serde_json::to_string(&tools).must();
     assert!(
-        serialized.len() <= 34_500,
+        serialized.len() <= 35_500,
         "tools/list grew to {} bytes; keep the schema lean",
         serialized.len()
     );
@@ -259,6 +266,91 @@ fn cell_restore_payload_schema_is_strict() {
     for name in ["index", "cell_type", "source", "extra"] {
         assert!(properties.contains_key(name), "missing {name}: {schema}");
     }
+}
+
+/// The batch surface: both tools advertise the batch field, the mode and the
+/// dry-run flag; every one-or-many field states the single-item rule.
+#[test]
+fn batch_forms_are_advertised_with_their_defaults() {
+    let mut server = Server::start(BIN, &[]);
+    let tools = server.tools();
+    let find = |name: &str| {
+        tools["tools"]
+            .as_array()
+            .must()
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .must()
+    };
+    let one_item = "one item or an array; a single item is treated as one element";
+    let edit = find("cell_edit");
+    let edit_props = &edit["inputSchema"]["properties"];
+    for field in ["edits", "on_error", "dry_run"] {
+        assert!(
+            edit_props.get(field).is_some(),
+            "cell_edit lacks {field}: {edit}"
+        );
+    }
+    assert!(
+        edit_props["edits"]["description"]
+            .as_str()
+            .must()
+            .contains(one_item),
+        "{edit}"
+    );
+    let edit_modes = serde_json::to_string(&edit_props["on_error"]).must();
+    for mode in ["atomic", "prefix", "continue", "dry_run"] {
+        assert!(
+            edit_modes.contains(mode),
+            "cell_edit on_error lacks {mode}: {edit_modes}"
+        );
+    }
+    let edit_description = &descriptions_named(&tools, "cell_edit");
+    assert!(
+        edit_description.contains("default continue"),
+        "{edit_description}"
+    );
+
+    let set = find("cell_set_source");
+    let set_props = &set["inputSchema"]["properties"];
+    for field in ["updates", "on_error", "dry_run"] {
+        assert!(
+            set_props.get(field).is_some(),
+            "cell_set_source lacks {field}: {set}"
+        );
+    }
+    assert!(
+        set_props["updates"]["description"]
+            .as_str()
+            .must()
+            .contains(one_item),
+        "{set}"
+    );
+    let set_description = &descriptions_named(&tools, "cell_set_source");
+    assert!(
+        set_description.contains("default atomic"),
+        "{set_description}"
+    );
+
+    for name in ["cell_delete", "cell_insert", "cell_move", "cell_update"] {
+        let cells = &find(name)["inputSchema"]["properties"]["cells"];
+        assert!(
+            cells["description"].as_str().must().contains(one_item),
+            "{name} cells must state the one-item rule: {cells}"
+        );
+    }
+}
+
+fn descriptions_named(tools: &serde_json::Value, name: &str) -> String {
+    tools["tools"]
+        .as_array()
+        .must()
+        .iter()
+        .find(|tool| tool["name"] == name)
+        .must()["description"]
+        .as_str()
+        .must()
+        .to_string()
 }
 
 #[test]

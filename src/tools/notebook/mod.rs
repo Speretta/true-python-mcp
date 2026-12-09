@@ -38,9 +38,8 @@ impl Tpmcp {
                        sources with a recorded baseline (base=initial, last_read, or the \
                        initial/most recent read revision) and reports changed/added/removed \
                        cells; diagnostics attaches validation \
-                       and lint findings. start/limit page through cells. Returns the revision \
-                       required by all mutating tools. Never read notebooks as raw JSON or \
-                       Python. A non-notebook (.md export, corrupt .ipynb, any readable text) \
+                       and lint findings. start/limit page through cells. Returns the revision. \
+                       A non-notebook (.md export, corrupt .ipynb, any readable text) \
                        comes back as raw numbered lines under a fallback marker; there \
                        start/limit page lines. Example: \
                        {\"path\": \"nb.ipynb\", \"detail\": \"outline\"}.",
@@ -87,9 +86,7 @@ impl Tpmcp {
                        in cell sources and/or stored outputs (search_scope), or only the cells \
                        that failed when the notebook ran (only_failed) with the error name, \
                        value and a capped traceback. Returns only matching cells with the \
-                       location of each match (source:N, output N:line). A non-notebook is \
-                       searched as raw text lines under a fallback marker. marimo stores no \
-                       outputs, so output scope and only_failed there say so. start/limit page \
+                       location of each match (source:N, output N:line). start/limit page \
                        through matches. Example: {\"query\": \"total\"}.",
         annotations(
             read_only_hint = true,

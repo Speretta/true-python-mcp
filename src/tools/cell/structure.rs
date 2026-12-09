@@ -22,9 +22,9 @@ impl Tpmcp {
         description = "Insert cells (code, markdown, raw) at a 0-based index; omit it to append. \
                        index accepts an integer or a decimal string. Creates a FRESH cell (new \
                        id, empty outputs/metadata); use cell_move to keep identity, or \
-                       read+insert to copy (ids are never copied). Pass cells for a batch or \
-                       cell_type with source for one; source may be empty, and source_file \
-                       streams a large payload. Returns the new revision. index is a 0-based \
+                       read+insert to copy (ids are never copied). Pass cells or cell_type with \
+                       source; source may be empty, and source_file streams a large payload. \
+                       Returns the new revision. index is a 0-based \
                        insertion position; ids and names are not accepted here. Markdown cells \
                        take raw Markdown text: choose the markdown cell type and pass the text. \
                        Do not write `mo.md(...)`; tpmcp adds the wrapper. For a computed value, \
@@ -154,14 +154,13 @@ impl Tpmcp {
         description = "Move one cell (from) or a block (cells) in their current order, \
                        preserving the cell object exactly: id, source, outputs, \
                        execution_count, metadata and attachments move with it. Give to \
-                       (0-based destination, interpreted AFTER removing the moved cells, so a \
-                       downward move needs no off-by-one) or after_id/before_id (anchor resolved \
-                       before the move). to is an integer or a decimal string. \
-                       cell_insert creates a fresh cell instead, and \
-                       cell_delete is permanent. Returns the affected final range and the new \
-                       revision. Address by 0-based index, Jupyter id or marimo name; \"2\" falls back \
-                       to an index. The answer warns when a moved definition is still referenced \
-                       outside the block. Example: {\"from\": 2, \"to\": 0}.",
+                       (0-based destination, interpreted AFTER removing the moved cells) or \
+                       after_id/before_id (resolved before the move). to is an integer or a \
+                       decimal string. cell_insert creates a fresh cell; cell_delete is \
+                       permanent. Returns the affected final range and the new revision. Address \
+                       by 0-based index, Jupyter id or marimo name; \"2\" falls back to an index. \
+                       The answer warns when a moved definition is still referenced outside the \
+                       block. Example: {\"from\": 2, \"to\": 0}.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -303,9 +302,9 @@ impl Tpmcp {
                        id or marimo cell (never the original). Source, metadata and attachments \
                        are copied; stored outputs and the execution count are NOT copied by \
                        default (with_outputs=true copies them), so a Jupyter duplicate starts \
-                       unexecuted. A marimo copy keeps the name, so two cells share it and \
-                       addressing by name is ambiguous until cell_update renames one; a copy \
-                       redefining a variable reports multiple-definitions. Returns the new \
+                       unexecuted. A marimo copy keeps the name, so addressing by name is \
+                       ambiguous until cell_update renames one; a copy redefining a variable \
+                       reports multiple-definitions. Returns the new \
                        cell's 0-based index and id plus the new revision. Address by 0-based \
                        index, Jupyter id or marimo name; \"2\" falls back to an index. Example: \
                        {\"cell\": 2}.",

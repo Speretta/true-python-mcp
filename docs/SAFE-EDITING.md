@@ -55,6 +55,27 @@ run first, so a missing or repeated `old_string` keeps `anchor_not_found` /
 without a write. Every other mutating tool always requires the exact
 revision.
 
+## Batch failure modes
+
+`cell_edit.edits` and `cell_set_source.updates` apply entries in memory in
+call order under one lock and write at most once. A batch always needs the
+current revision: there is no rebase, so a stale start revision is a
+`conflict` in every mode, and a stale single `cell_edit` edit keeps its own
+rebase policy only outside a batch. `on_error` decides what a failure writes:
+
+| Mode | On the first failure | Default |
+| --- | --- | --- |
+| `atomic` | Write nothing. `cell_edit` stops at the failing entry because later anchors may depend on earlier edits; `cell_set_source` validates every entry and reports each invalid one. | `updates` |
+| `prefix` | Write the entries before the failure; report the failing index and the not-attempted entries. | |
+| `continue` | Attempt every entry against the evolving notebook and write the valid ones. Only independent entries are safe; dependent edits need `prefix` or `atomic`. | `edits` |
+| `dry_run` | Write nothing, with the default mode's validation. `dry_run: true` does the same with any explicit mode. | |
+
+If nothing was written and at least one entry failed, the call is an error
+result; otherwise a partial batch is a success carrying `applied`, `failed`
+and `not_attempted`. The single-cell forms ignore `on_error`. A batch
+`cell_edit` never answers `already_applied`: with the exact revision a missing
+`old_string` is `anchor_not_found`.
+
 When tpmcp runs beside a shell, shell `mv` is allowed; use tpmcp for
 structured notebook and JSON edits, because editing those files as text loses
 the byte-exact serialization. The file tools use `std::fs` directly, with no

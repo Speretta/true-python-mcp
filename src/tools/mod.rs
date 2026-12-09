@@ -19,12 +19,14 @@ mod shared;
 
 pub(crate) use shared::with_notebook_if_changed;
 pub use shared::{
-    Anchor, CellType, EditMode, EditOptions, OnStale, apply_edit, blocking, check_cell_index,
-    check_edit_request, classify_anchor, mutation_result, read_notebook, replace_anchor,
-    resolve_text_or_file, respond, with_notebook,
+    Anchor, BatchMode, CellType, EditMode, EditOptions, OnError, OnStale, OneOrMany, apply_edit,
+    blocking, check_cell_index, check_edit_request, classify_anchor, mutation_result,
+    read_notebook, replace_anchor, resolve_text_or_file, respond, with_notebook,
 };
 pub(crate) use shared::{
-    IndexSchema, JsonArraySchema, JsonNullableObjectSchema, JsonShape, SignedIndexSchema,
-    Snapshots, deserialize_index, deserialize_opt_index, deserialize_opt_json_or_string,
-    deserialize_opt_json_or_string_null_as_none, deserialize_opt_signed_index, excerpt,
+    IndexSchema, JsonArraySchema, JsonNullableObjectSchema, JsonShape, NonEmptyTextSchema,
+    OnErrorSchema, OneOrManyItem, OneOrManySchema, SignedIndexSchema, Snapshots, deserialize_index,
+    deserialize_opt_index, deserialize_opt_json_or_string,
+    deserialize_opt_json_or_string_null_as_none, deserialize_opt_one_or_many,
+    deserialize_opt_signed_index, excerpt, resolve_batch,
 };

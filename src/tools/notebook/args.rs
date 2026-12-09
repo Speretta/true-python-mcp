@@ -9,7 +9,7 @@ use serde::Deserialize;
 use crate::notebook::Format as NotebookFormat;
 use crate::render::{Detail, Format, WithOutputs};
 use crate::tools::{
-    CellType, IndexSchema, JsonArraySchema, JsonShape, deserialize_opt_index,
+    CellType, IndexSchema, JsonArraySchema, JsonShape, OneOrManyItem, deserialize_opt_index,
     deserialize_opt_json_or_string, excerpt,
 };
 
@@ -140,6 +140,27 @@ pub struct NotebookCreateArgs {
     /// "markdown" (default) or "json".
     #[serde(default)]
     pub format: Format,
+}
+
+/// One cell object for `cell_insert.cells`: a single object or one element
+/// of the array form.
+impl OneOrManyItem for NewCell {
+    const FIELD: &'static str = "cells";
+    const ITEM: &'static str = "an object with cell_type and source";
+    const EXAMPLE: &'static str = "{\"cell_type\": \"code\", \"source\": \"x = 1\\n\"} or \
+        [{\"cell_type\": \"code\", \"source\": \"x = 1\\n\"}]";
+
+    fn parse_item(value: serde_json::Value) -> Result<Self, String> {
+        if !matches!(value, serde_json::Value::Object(_)) {
+            return Err(format!(
+                "got {}, but each item must be an object with cell_type and source",
+                excerpt(&value)
+            ));
+        }
+        serde_json::from_value(value).map_err(|error| {
+            format!("not a cell object ({error}); use {{\"cell_type\": \"code\", \"source\": \"x = 1\\n\"}}")
+        })
+    }
 }
 
 /// `cells` accepts a JSON array of cell objects or a string containing that

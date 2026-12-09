@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use crate::error::Error;
 use crate::notebook::Cell;
-use crate::tools::{JsonShape, excerpt};
+use crate::tools::{JsonShape, OneOrManyItem, excerpt};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
 #[serde(untagged)]
@@ -143,6 +143,34 @@ impl JsonShape for Vec<CellRef> {
             }
         }
         Ok(references)
+    }
+}
+
+/// One reference for the one-or-many `cells` fields: a single integer or
+/// string is one element, an array is many.
+impl OneOrManyItem for CellRef {
+    const FIELD: &'static str = "cells";
+    const ITEM: &'static str = "a cell reference (a 0-based integer index, a Jupyter id, or a marimo name; a negative integer counts from the end)";
+    const EXAMPLE: &'static str = "2 or [2, \"d07cd600\"]";
+
+    fn parse_item(value: serde_json::Value) -> Result<Self, String> {
+        let acceptable = match &value {
+            serde_json::Value::Number(number) => number.as_i64().is_some(),
+            serde_json::Value::String(_) => true,
+            _ => false,
+        };
+        if !acceptable {
+            return Err(format!(
+                "got {}, but a cell reference is a 0-based integer index, a Jupyter id, or a \
+                 marimo name",
+                excerpt(&value)
+            ));
+        }
+        serde_json::from_value(value).map_err(|error| format!("not a cell reference ({error})"))
+    }
+
+    fn parse_bare_string(text: &str) -> Option<Result<Self, String>> {
+        Some(Ok(Self::Name(text.to_string())))
     }
 }
 
