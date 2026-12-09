@@ -43,8 +43,10 @@ ruff_source_file = "=0.0.23"
 ruff_text_size = "=0.0.23"
 ruff_workspace = "=0.0.23"
 rustc-hash = "2"
-# ty 0.0.23 still passes a three-argument `cycle_initial`; salsa 0.28.6
+# ty 0.0.23 still passes a three-argument `cycle_initial`; salsa 0.28.6+
 # requires four, so hold the exact patch until the ruff/ty train moves.
+# Published ruff/ty are already at 0.0.23 (0.17.6 for ruff_linter), the
+# latest compatible train; salsa 0.28.7 remains blocked by ty's signature.
 salsa = "=0.28.5"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
