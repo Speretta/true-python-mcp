@@ -43,7 +43,7 @@ path: examples/demo/fresh.ipynb
 revision: b3:bac331a9a9284c49
 ````
 
-`cells` (not `from_path`) is the fresh-create path. The extension picks
+`cells` is the fresh-create path. The extension picks
 nbformat 4.5 Jupyter, the markdown cell becomes a markdown cell, and the code
 cell gets the empty `outputs` and `execution_count: null` a never-run cell
 carries. tpmcp generates each new cell's `id` on creation, so this revision

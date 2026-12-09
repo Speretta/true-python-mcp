@@ -4,8 +4,9 @@ The user has `examples/demo/survey.ipynb`, a small analysis notebook with the
 shape real notebooks tend to have: a markdown intro, a `!pip install` cell, a
 plot with a stored PNG, and a raw cell holding a SQL note. They want it as a
 marimo app, and as a markdown document for a report. This example shows
-`notebook_create` with `from_path`: every cell that cannot convert exactly is
-kept and reported, and the AI repairs the two cells marimo cannot run.
+`notebook_convert` in its default copy mode: every cell that cannot convert
+exactly is kept and reported, the source notebook stays in place, and the AI
+repairs the two cells marimo cannot run.
 
 > **User asks the AI:** *"Convert examples/demo/survey.ipynb into a marimo app,
 > and give me a markdown version for the report too."*
@@ -55,12 +56,12 @@ structural health. The AI can already see the two cells that will not survive
 a conversion cleanly: the `!pip install` shell escape in cell 2 and the raw
 SQL note in cell 4.
 
-## Step 2: Convert (`notebook_create` with `from_path`)
+## Step 2: Convert (`notebook_convert`, default copy)
 
 The LLM sends:
 ````json
 {
-  "name": "notebook_create",
+  "name": "notebook_convert",
   "arguments": {
     "path": "examples/demo/survey.py",
     "from_path": "examples/demo/survey.ipynb"
@@ -70,9 +71,11 @@ The LLM sends:
 
 tpmcp answers:
 ````markdown
-created notebook with 6 cells from examples/demo/survey.ipynb
+copied notebook with 6 cells from examples/demo/survey.ipynb to examples/demo/survey.py (marimo)
 path: examples/demo/survey.py
 revision: b3:4c2ef7c02c4209ce
+
+source: mode=copy keeps the source
 
 warnings:
 - cell 2: Jupyter magic `!pip` has no marimo equivalent; kept verbatim, marimo will report a syntax error
@@ -368,12 +371,12 @@ no findings: the notebook passes this check
 No syntax errors, no graph problems: the file parses as a whole again and
 every cell is editable.
 
-## Step 11: The markdown version (`notebook_create`, `.md` target)
+## Step 11: The markdown version (`notebook_convert`, `.md` target)
 
 The LLM sends:
 ````json
 {
-  "name": "notebook_create",
+  "name": "notebook_convert",
   "arguments": {
     "path": "examples/demo/survey.md",
     "from_path": "examples/demo/survey.ipynb"
@@ -383,9 +386,11 @@ The LLM sends:
 
 tpmcp answers:
 ````markdown
-created notebook with 6 cells from examples/demo/survey.ipynb
+copied notebook with 6 cells from examples/demo/survey.ipynb to examples/demo/survey.md (markdown)
 path: examples/demo/survey.md
 revision: b3:522c3be57632c9c9
+
+source: mode=copy keeps the source
 
 warnings:
 - cell 3: binary outputs not exported (image/png)

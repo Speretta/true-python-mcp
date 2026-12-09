@@ -159,6 +159,7 @@ fn descriptions_keep_the_canonical_examples_and_rules() {
         "cell_restore",
         "cell_set_source",
         "cell_update",
+        "notebook_convert",
         "notebook_create",
         "ruff_check",
         "ruff_format",
@@ -198,7 +199,7 @@ fn descriptions_keep_the_canonical_examples_and_rules() {
 fn descriptions_stay_short() {
     let mut server = Server::start(BIN, &[]);
     let descriptions = server.tool_descriptions();
-    assert_eq!(descriptions.len(), 17);
+    assert_eq!(descriptions.len(), 18);
 
     let total: usize = descriptions.values().map(String::len).sum();
     assert!(
@@ -208,7 +209,7 @@ fn descriptions_stay_short() {
     let tools = server.tools();
     let serialized = serde_json::to_string(&tools).must();
     assert!(
-        serialized.len() <= 33_500,
+        serialized.len() <= 34_500,
         "tools/list grew to {} bytes; keep the schema lean",
         serialized.len()
     );
@@ -265,10 +266,10 @@ fn file_tools_list_stays_within_its_budget() {
     let mut server = Server::start(BIN, &["--file-tools"]);
     let tools = server.tools();
     let count = tools["tools"].as_array().must().len();
-    assert_eq!(count, 23, "17 default tools plus 6 file tools");
+    assert_eq!(count, 24, "18 default tools plus 6 file tools");
     let serialized = serde_json::to_string(&tools).must();
     assert!(
-        serialized.len() <= 40_708,
+        serialized.len() <= 41_800,
         "file tools/list grew to {} bytes; keep the schema lean",
         serialized.len()
     );

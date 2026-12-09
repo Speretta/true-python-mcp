@@ -7,6 +7,15 @@ release.
 
 ### Added
 
+- `notebook_convert` copies or moves a notebook to Jupyter, marimo, or
+  markdown. `mode="copy"` is the default and keeps the source; a same-format
+  copy is byte-exact, a cross-format conversion reports what the target
+  cannot carry. `mode="move"` requires `source_revision`, verifies the
+  written target with the `notebook_check` structural checks, re-checks the
+  source revision, and removes the source only after those gates pass and
+  the conversion is lossless or `allow_lossy=true`. An existing target is
+  refused, and `dry_run` writes nothing.
+
 - `notebook_read(detail="diff")` compares cell sources with a baseline
   recorded by the first or last read of this server process
   (`base="initial"`, `"last_read"`, or the initial or most recent read
@@ -35,6 +44,10 @@ release.
   write.
 
 ### Breaking changes
+
+- `notebook_create` is create-only: `from_path`, `source_revision`, and the
+  `.md` export target are removed. Use `notebook_convert` for every
+  conversion or move. The default tool surface is now 18 tools.
 
 - `NotebookReadArgs` gains `base` and `CellSetSourceArgs` gains
   `restore_initial`, both optional properties on the tool surface but new

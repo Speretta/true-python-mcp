@@ -1,9 +1,9 @@
-//! Notebook-level tools: reading and creating notebooks (`.ipynb` and
-//! marimo `.py`).
+//! Notebook-level tools: reading, creating and converting notebooks
+//! (`.ipynb` and marimo `.py`).
 //!
-//! Cell-level editing lives in [`crate::tools::cell`]. Reads never mutate;
-//! `notebook_read` returns the file revision that every mutating tool
-//! requires.
+//! Cell-level editing lives in [`crate::tools::cell`]; the copy/move
+//! conversion tool lives in [`convert`]. Reads never mutate; `notebook_read`
+//! returns the file revision that every mutating tool requires.
 
 use std::path::Path;
 
@@ -17,9 +17,10 @@ use crate::fs;
 use crate::notebook::{self, Format as NotebookFormat, Notebook};
 use crate::render;
 use crate::server::Tpmcp;
-use crate::tools::{blocking, mutation_result, read_notebook, respond};
+use crate::tools::{blocking, mutation_result, respond};
 
 mod args;
+mod convert;
 pub(crate) mod diff;
 mod read;
 
@@ -160,18 +161,13 @@ impl Tpmcp {
     }
 
     #[tool(
-        title = "Create or Convert Notebook",
-        description = "Create a notebook or convert one via from_path (.ipynb to marimo .py or \
-                       markdown). The extension picks the format (Jupyter nbformat 4.5, marimo, \
-                       or .md export); notebook_format overrides it. Fails if the file exists; \
-                       use the cell tools to modify one. A fresh marimo file with no cells is \
-                       flagged as broken; seed at least one cell. Conversions never drop content \
-                       silently: unconvertible cells are kept and reported as warnings. With \
-                       source_revision and from_path, a same-format notebook moves \
-                       byte-for-byte (the target must equal the source revision) and removes the \
-                       source; a different-format conversion keeps the source. Example: \
-                       {\"path\": \"app.py\", \"cells\": [{\"cell_type\": \"code\", \"source\": \
-                       \"x = 1\"}]}.",
+        title = "Create Notebook",
+        description = "Create a new notebook from cells (.ipynb Jupyter or .py marimo); \
+                       notebook_format overrides the extension and an existing file is never \
+                       overwritten. dependencies and requires_python add a PEP 723 header to \
+                       marimo. A .md target is a conversion: use notebook_convert. Returns the \
+                       new revision. Example: {\"path\": \"app.py\", \"cells\": [{\"cell_type\": \
+                       \"code\", \"source\": \"x = 1\"}]}.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -184,263 +180,89 @@ impl Tpmcp {
         Parameters(args): Parameters<NotebookCreateArgs>,
     ) -> Result<CallToolResult, Error> {
         blocking(move || {
-            if args.from_path.is_some() && args.cells.is_some() {
+            // A .md export is a conversion, not a create: only read/write means
+            // it must keep the source and carries the conversion warnings.
+            if has_extension(&args.path, "md") {
                 return Err(Error::invalid_input(
-                    "from_path and cells are mutually exclusive",
+                    "a .md target is a conversion, not a create; use notebook_convert (it \
+                     writes a markdown export and keeps the source by default)",
                 ));
             }
-            let has_pep723 = args.dependencies.is_some() || args.requires_python.is_some();
-            if has_pep723 && args.from_path.is_some() {
-                return Err(Error::invalid_input(
-                    "dependencies and requires_python apply only to a fresh marimo notebook; \
-                     they cannot be combined with from_path",
-                ));
-            }
-            if args.from_path.is_none() && has_extension(&args.path, "md") {
-                return Err(Error::invalid_input("a .md target requires from_path"));
-            }
-            if args.notebook_format.is_some() && has_extension(&args.path, "md") {
-                return Err(Error::invalid_input(
-                    "notebook_format does not apply to a .md export target",
-                ));
-            }
-            if args.source_revision.is_some() && args.from_path.is_none() {
-                return Err(Error::invalid_input("source_revision requires from_path"));
-            }
-            // A relocation must never delete a source the caller has not
-            // seen: the revision is checked before anything is written, so a
-            // stale one refuses the whole create under the usual conflict
-            // contract. The verified revision is kept for the guarded delete.
-            let source_revision = match (&args.from_path, &args.source_revision) {
-                (Some(from_path), Some(expected)) => {
-                    let expected = fs::normalize_revision(from_path, expected)?;
-                    let current = fs::read(from_path)?.revision;
-                    if current != expected {
-                        return Err(Error::Conflict {
-                            path: from_path.clone(),
-                            expected,
-                            current,
-                        });
-                    }
-                    Some(expected)
-                }
-                _ => None,
-            };
-            // The target format, when the target is not a markdown export.
-            let target_format = if has_extension(&args.path, "md") {
-                None
-            } else {
-                args.notebook_format
-                    .or_else(|| notebook::format_from_extension(&args.path))
-            };
-            // A byte-exact relocation: the same notebook format on both
-            // sides. A conversion changes bytes by definition, so it is not a
-            // move and never deletes the source.
-            let relocating = source_revision.is_some()
-                && target_format.is_some()
-                && args
-                    .from_path
-                    .as_deref()
-                    .and_then(notebook::format_from_extension)
-                    == target_format;
-
-            let mut source_removed = None;
-            let mut source_note = None;
-            let new_revision;
-            let cell_count;
-            let warnings;
-            let summary;
-
-            if let (Some(from_path), true, Some(revision)) =
-                (&args.from_path, relocating, &source_revision)
+            let format = match args
+                .notebook_format
+                .or_else(|| notebook::format_from_extension(&args.path))
             {
-                // Parse for the cell count (a non-canonical but valid
-                // notebook parses fine), then copy the exact source bytes.
-                let (_, source) = read_notebook(from_path)?;
-                cell_count = source.cells().len();
-                warnings = Vec::new();
-                let (target_revision, _bytes) =
-                    fs::with_file_locks(&[from_path, &args.path], || {
-                        // Re-verify under the source lock: the check above
-                        // ran before any other work.
-                        let verified = fs::read_verified(from_path, revision)?;
-                        // The create/convert path creates a missing target
-                        // directory through `fs::create`; a relocation must do
-                        // the same, or moving into a fresh folder fails with
-                        // ENOENT instead of creating it.
-                        if let Some(parent) = args.path.parent()
-                            && !parent.as_os_str().is_empty()
-                        {
-                            std::fs::create_dir_all(parent)
-                                .map_err(|source| Error::io(parent.to_path_buf(), source))?;
-                        }
-                        if fs::exists(&args.path) {
-                            return Err(Error::AlreadyExists {
-                                path: args.path.clone(),
-                            });
-                        }
-                        let (target_revision, bytes) =
-                            fs::copy_stream(from_path, &args.path, None)?;
-                        // The copy is byte-for-byte, so the target revision
-                        // must be the verified source revision. If it is not,
-                        // the file changed mid-copy and the delete below must
-                        // not run against stale intent.
-                        if target_revision != verified.revision {
-                            return Err(Error::Conflict {
-                                path: from_path.clone(),
-                                expected: verified.revision,
-                                current: target_revision,
-                            });
-                        }
-                        Ok((target_revision, bytes))
-                    })?;
-                new_revision = target_revision;
-                match fs::delete(from_path, Some(revision)) {
-                    Ok(_) => source_removed = Some(true),
-                    Err(Error::Conflict { .. }) => {
-                        source_removed = Some(false);
-                        source_note = Some(format!(
-                            "the source changed during the move and was NOT removed: {}",
-                            from_path.display()
+                Some(format) => format,
+                None => {
+                    return Err(Error::invalid_input(format!(
+                        "cannot infer notebook format from {}; use a .ipynb or .py path, or \
+                         pass notebook_format",
+                        args.path.display()
+                    )));
+                }
+            };
+            let has_pep723 = args.dependencies.is_some() || args.requires_python.is_some();
+            if has_pep723 && format != NotebookFormat::Marimo {
+                return Err(Error::invalid_input(
+                    "dependencies and requires_python apply only to marimo notebooks",
+                ));
+            }
+            let mut notebook = notebook::create_with_dependencies(
+                format,
+                args.dependencies.as_deref(),
+                args.requires_python.as_deref(),
+            );
+            for new_cell in args.cells.unwrap_or_default() {
+                let source = if let Some(path) = new_cell.source_file {
+                    if !new_cell.source.is_empty() {
+                        return Err(Error::invalid_input(
+                            "source and source_file are mutually exclusive",
                         ));
                     }
-                    Err(error) => {
-                        source_removed = Some(false);
-                        source_note = Some(format!("the source could not be removed: {error}"));
-                    }
-                }
-                summary = format!(
-                    "moved notebook with {cell_count} cells from {} to {} (byte-exact)",
-                    from_path.display(),
-                    args.path.display()
-                );
-            } else {
-                let (content, count, conversion_warnings) = match &args.from_path {
-                    Some(from_path) => {
-                        let (_, source) = read_notebook(from_path)?;
-                        if has_extension(&args.path, "md") {
-                            let (content, warnings) = source.export_markdown();
-                            (content, source.cells().len(), warnings)
-                        } else {
-                            let target = match target_format {
-                                Some(format) => format,
-                                None => {
-                                    return Err(Error::invalid_input(format!(
-                                        "cannot infer a target format from {}; use a .ipynb or \
-                                         .py path, or pass notebook_format",
-                                        args.path.display()
-                                    )));
-                                }
-                            };
-                            let converted = source.convert(target)?;
-                            (converted.content, converted.cell_count, converted.warnings)
-                        }
-                    }
-                    None => {
-                        let format = match target_format {
-                            Some(format) => format,
-                            None => {
-                                return Err(Error::invalid_input(format!(
-                                    "cannot infer notebook format from {}; use a .ipynb or .py \
-                                     path, or pass notebook_format",
-                                    args.path.display()
-                                )));
-                            }
-                        };
-                        if has_pep723 && format != NotebookFormat::Marimo {
-                            return Err(Error::invalid_input(
-                                "dependencies and requires_python apply only to marimo notebooks",
-                            ));
-                        }
-                        let mut notebook = notebook::create_with_dependencies(
-                            format,
-                            args.dependencies.as_deref(),
-                            args.requires_python.as_deref(),
-                        );
-                        for new_cell in args.cells.unwrap_or_default() {
-                            let source = if let Some(path) = new_cell.source_file {
-                                if !new_cell.source.is_empty() {
-                                    return Err(Error::invalid_input(
-                                        "source and source_file are mutually exclusive",
-                                    ));
-                                }
-                                fs::read(&path)?.content
-                            } else {
-                                new_cell.source
-                            };
-                            let index = notebook.cells().len();
-                            notebook.insert_new(index, new_cell.cell_type.as_str(), &source)?;
-                        }
-                        // cell_count reports the requested cells; a scaffold cell
-                        // tpmcp adds (the `mo` import marimo markdown cells need)
-                        // is disclosed in the warnings instead.
-                        let cell_count = notebook.cells().len();
-                        let warnings = notebook.finalize_creation()?;
-                        (notebook.serialize(), cell_count, warnings)
-                    }
+                    fs::read(&path)?.content
+                } else {
+                    new_cell.source
                 };
-                cell_count = count;
-                warnings = conversion_warnings;
-                new_revision = fs::with_file_lock(&args.path, || {
-                    // Existence check INSIDE the lock, so concurrent creators are
-                    // serialized and exactly one wins; stat-based, so entries
-                    // fs::read cannot see (non-UTF-8, oversized, permission-denied,
-                    // directories, dangling symlinks) are refused instead of
-                    // silently clobbered.
-                    if fs::exists(&args.path) {
-                        return Err(Error::AlreadyExists {
-                            path: args.path.clone(),
-                        });
-                    }
-                    fs::create(&args.path, &content)
-                })?;
-                summary = match &args.from_path {
-                    Some(from_path) => format!(
-                        "created notebook with {cell_count} cells from {}",
-                        from_path.display()
-                    ),
-                    None => format!("created notebook with {cell_count} cells"),
-                };
-                // A conversion is not a move: its bytes differ from the
-                // source, so deleting the source would destroy a file the
-                // caller can no longer reconstruct from the target.
-                if let Some(from_path) = &args.from_path
-                    && args.source_revision.is_some()
-                {
-                    source_removed = Some(false);
-                    source_note = Some(format!(
-                        "the target is a conversion: its bytes differ from {}, so the source was \
-                         kept. Delete it explicitly with file_delete if the conversion should \
-                         replace it",
-                        from_path.display()
-                    ));
-                }
+                let index = notebook.cells().len();
+                notebook.insert_new(index, new_cell.cell_type.as_str(), &source)?;
             }
+            // cell_count reports the requested cells; a scaffold cell tpmcp
+            // adds (the `mo` import marimo markdown cells need) is disclosed
+            // in the warnings instead.
+            let cell_count = notebook.cells().len();
+            let warnings = notebook.finalize_creation()?;
+            let content = notebook.serialize();
+            let new_revision = fs::with_file_lock(&args.path, || {
+                // Existence check INSIDE the lock, so concurrent creators are
+                // serialized and exactly one wins; stat-based, so entries
+                // fs::read cannot see (non-UTF-8, oversized, permission-denied,
+                // directories, dangling symlinks) are refused instead of
+                // silently clobbered.
+                if fs::exists(&args.path) {
+                    return Err(Error::AlreadyExists {
+                        path: args.path.clone(),
+                    });
+                }
+                fs::create(&args.path, &content)
+            })?;
             Ok(mutation_result(
                 args.format,
-                summary,
+                format!("created notebook with {cell_count} cells"),
                 &args.path,
                 &new_revision,
                 || {
-                    let mut parts = Vec::new();
-                    if !warnings.is_empty() {
+                    (!warnings.is_empty()).then(|| {
                         let lines: Vec<String> = warnings
                             .iter()
                             .map(|warning| format!("- {warning}"))
                             .collect();
-                        parts.push(format!("warnings:\n{}", lines.join("\n")));
-                    }
-                    if let Some(note) = &source_note {
-                        parts.push(format!("note: {note}"));
-                    }
-                    (!parts.is_empty()).then(|| parts.join("\n\n"))
+                        format!("warnings:\n{}", lines.join("\n"))
+                    })
                 },
                 || {
                     json!({
                         "cell_count": cell_count,
                         "warnings": &warnings,
-                        "source_removed": source_removed,
-                        "note": source_note,
                     })
                 },
             ))

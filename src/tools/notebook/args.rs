@@ -120,22 +120,14 @@ pub struct NewCell {
 #[serde(deny_unknown_fields)]
 pub struct NotebookCreateArgs {
     /// Path of the notebook to create; must not exist yet. The extension picks
-    /// .ipynb Jupyter, .py marimo, or .md export.
+    /// .ipynb Jupyter or .py marimo. A .md target is a conversion: use
+    /// notebook_convert.
     pub path: PathBuf,
-    /// Initial cells for a fresh notebook: an array of objects, each
-    /// `{"cell_type": ..., "source": ...}`. Mutually exclusive with from_path.
+    /// Initial cells: an array of objects, each
+    /// `{"cell_type": ..., "source": ...}`.
     #[serde(default, deserialize_with = "deserialize_opt_json_or_string")]
     #[schemars(with = "JsonArraySchema<NewCell>")]
     pub cells: Option<Vec<NewCell>>,
-    /// Existing notebook to convert (.ipynb to marimo .py or .md, marimo .py to
-    /// .ipynb or .md). Mutually exclusive with cells.
-    #[serde(default)]
-    pub from_path: Option<PathBuf>,
-    /// Revision of from_path. Providing it turns a same-format create into a
-    /// verified move: the target is written and verified, then the source is
-    /// deleted. Requires from_path.
-    #[serde(default)]
-    pub source_revision: Option<String>,
     /// Override the format inferred from the extension: "jupyter" or "marimo".
     #[serde(default)]
     pub notebook_format: Option<NotebookFormat>,

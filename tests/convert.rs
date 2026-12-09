@@ -103,10 +103,12 @@ fn marimo_corpus_converts_to_jupyter_and_reopens() {
         let name = source.file_stem().must().to_string_lossy().into_owned();
         let target = dir.join(format!("from_{name}.ipynb"));
         let (err, text, created) = server.call(
-            "notebook_create",
+            "notebook_convert",
             json!({"path": target, "from_path": source, "format": "json"}),
         );
         assert!(!err, "{source:?}: {text}");
+        assert!(source.exists(), "{source:?}: copy keeps the source");
+        assert_eq!(created["source_removed"], false, "{source:?}: {created}");
 
         let (err, text, read) =
             server.call("notebook_read", json!({"path": target, "format": "json"}));
@@ -122,7 +124,7 @@ fn marimo_corpus_converts_to_jupyter_and_reopens() {
 
         let again = dir.join(format!("again_{name}.ipynb"));
         let (_, _, second) = server.call(
-            "notebook_create",
+            "notebook_convert",
             json!({"path": again, "from_path": source, "format": "json"}),
         );
         assert_eq!(
@@ -148,10 +150,11 @@ fn jupyter_corpus_converts_to_marimo_and_reopens() {
         let name = source.file_stem().must().to_string_lossy().into_owned();
         let target = dir.join(format!("from_{name}.py"));
         let (err, text, created) = server.call(
-            "notebook_create",
+            "notebook_convert",
             json!({"path": target, "from_path": source, "format": "json"}),
         );
         assert!(!err, "{source:?}: {text}");
+        assert!(source.exists(), "{source:?}: copy keeps the source");
         let scaffolded = warnings_of(&created)
             .iter()
             .any(|warning| warning.contains("import marimo as mo"));
@@ -171,7 +174,7 @@ fn jupyter_corpus_converts_to_marimo_and_reopens() {
 
         let again = dir.join(format!("again_{name}.py"));
         let (_, _, second) = server.call(
-            "notebook_create",
+            "notebook_convert",
             json!({"path": again, "from_path": source, "format": "json"}),
         );
         assert_eq!(
@@ -193,20 +196,22 @@ fn mo_scaffold_is_added_once_and_only_when_needed() {
 
     let once = dir.join("once.py");
     let (err, text, _) = server.call(
-        "notebook_create",
+        "notebook_convert",
         json!({"path": once, "from_path": source, "format": "json"}),
     );
     assert!(!err, "{text}");
+    assert!(source.exists(), "the scaffold copy keeps the source");
     let raw = std::fs::read_to_string(&once).must();
     assert_eq!(raw.matches("import marimo as mo").count(), 1, "{raw}");
 
     // marimo -> marimo of the scaffolded file: mo is defined, no second one.
     let twice = dir.join("twice.py");
     let (err, text, created) = server.call(
-        "notebook_create",
+        "notebook_convert",
         json!({"path": twice, "from_path": once, "format": "json"}),
     );
     assert!(!err, "{text}");
+    assert!(once.exists(), "the marimo copy keeps its source");
     assert!(
         !warnings_of(&created)
             .iter()
@@ -219,11 +224,12 @@ fn mo_scaffold_is_added_once_and_only_when_needed() {
     // A marimo fixture that brings its own mo definition converts as-is.
     let own = dir.join("own_mo.py");
     let (err, text, created) = server.call(
-        "notebook_create",
+        "notebook_convert",
         json!({"path": own, "from_path": "tests/data/marimo/tutorials/markdown.py",
                "format": "json"}),
     );
     assert!(!err, "{text}");
+    assert!(std::path::Path::new("tests/data/marimo/tutorials/markdown.py").exists());
     assert!(
         !warnings_of(&created)
             .iter()
@@ -243,11 +249,13 @@ fn same_format_conversion_preserves_passthrough_fields() {
     let mut server = Server::start(BIN, &[]);
     let target = dir.join("copy.ipynb");
     let (err, text, created) = server.call(
-        "notebook_create",
+        "notebook_convert",
         json!({"path": target, "from_path": source, "format": "json"}),
     );
     assert!(!err, "{text}");
     assert!(warnings_of(&created).is_empty(), "{created}");
+    assert!(source.exists(), "copy keeps the source");
+    assert_eq!(created["source_removed"], false, "{created}");
 
     let copy: Value = serde_json::from_str(&std::fs::read_to_string(&target).must()).must();
     let code = &copy["cells"][0];
@@ -276,10 +284,11 @@ fn conversion_warnings_cover_the_silent_classes() {
     let literal_source = dir.join("literals.py");
     std::fs::write(&literal_source, MARIMO_WITH_LITERALS).must();
     let (err, text, created) = server.call(
-        "notebook_create",
+        "notebook_convert",
         json!({"path": dir.join("literals.ipynb"), "from_path": literal_source, "format": "json"}),
     );
     assert!(!err, "{text}");
+    assert!(literal_source.exists(), "copy keeps the source");
     let warnings = warnings_of(&created);
     assert!(
         warnings
@@ -298,10 +307,11 @@ fn conversion_warnings_cover_the_silent_classes() {
     let rich = dir.join("rich.ipynb");
     std::fs::write(&rich, RICH).must();
     let (err, text, created) = server.call(
-        "notebook_create",
+        "notebook_convert",
         json!({"path": dir.join("rich.py"), "from_path": rich, "format": "json"}),
     );
     assert!(!err, "{text}");
+    assert!(rich.exists(), "copy keeps the source");
     let warnings = warnings_of(&created);
     assert!(
         warnings.iter().any(|w| w.contains("cell metadata")),
@@ -314,10 +324,11 @@ fn conversion_warnings_cover_the_silent_classes() {
 
     // .md export: attachments are content, so dropping them is reported.
     let (err, text, _) = server.call(
-        "notebook_create",
+        "notebook_convert",
         json!({"path": dir.join("rich.md"), "from_path": rich, "format": "json"}),
     );
     assert!(!err, "{text}");
+    assert!(rich.exists(), "the markdown export keeps the source");
     assert!(
         text.contains("attachments not exported (image.png)"),
         "{text}"
@@ -359,10 +370,11 @@ if __name__ == "__main__":
     .must();
 
     let (err, text, created) = server.call(
-        "notebook_create",
+        "notebook_convert",
         json!({"path": dir.join("pep723.ipynb"), "from_path": source, "format": "json"}),
     );
     assert!(!err, "{text}");
+    assert!(source.exists(), "copy keeps the source");
     let warnings = warnings_of(&created);
     assert!(
         !warnings

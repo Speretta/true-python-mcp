@@ -98,7 +98,7 @@ fn host_sha256_revision_is_rejected_with_the_expected_form() {
 }
 
 #[test]
-fn foreign_revision_in_notebook_create_and_ruff_format_is_rejected() {
+fn foreign_revision_in_notebook_convert_and_ruff_format_is_rejected() {
     let dir = temp_dir("revision-foreign-create");
     let mut server = Server::start(BIN, &[]);
     let source = dir.join("source.ipynb");
@@ -110,7 +110,7 @@ fn foreign_revision_in_notebook_create_and_ruff_format_is_rejected() {
     assert!(!err, "{text}");
 
     let (err, text, sc) = server.call(
-        "notebook_create",
+        "notebook_convert",
         json!({"path": target, "from_path": source, "source_revision": SHA256_LOOKALIKE,
                "format": "json"}),
     );
