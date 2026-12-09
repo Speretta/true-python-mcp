@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use crate::notebook::OutputView;
 use crate::notebook::{AnyNotebook, Cell, Notebook};
 
+use super::inline_value;
+
 /// Maximum matching cells rendered in one response; the rest are reported
 /// as a count with a steering line (page or narrow the query).
 const MATCH_CELL_CAP: usize = 100;
@@ -198,9 +200,13 @@ pub fn search_markdown(
     search: &Search,
 ) -> String {
     let mut out = String::new();
+    let _ = writeln!(out, "notebook: {path}");
+    if let Some((index, title)) = super::view::document_title(notebook.cells()) {
+        let _ = writeln!(out, "title: {} (cell {index})", inline_value(&title));
+    }
     let _ = write!(
         out,
-        "notebook: {path}\nrevision: {revision}\ncells: {} ({}) · {}\n",
+        "revision: {revision}\ncells: {} ({}) · {}\n",
         notebook.cells().len(),
         super::view::cell_type_census(notebook.cells()),
         notebook.format_label()
@@ -299,7 +305,7 @@ pub fn search_json(path: &str, revision: &str, notebook: &AnyNotebook, search: &
             value
         })
         .collect();
-    json!({
+    let mut value = json!({
         "path": path,
         "revision": revision,
         "format": notebook.format_label(),
@@ -312,5 +318,96 @@ pub fn search_json(path: &str, revision: &str, notebook: &AnyNotebook, search: &
         "more": search.more,
         "note": search.note,
         "hits": hits,
-    })
+    });
+    if let Some((index, title)) = super::view::document_title(notebook.cells()) {
+        value["title"] = json!(title);
+        value["title_cell"] = json!(index);
+    }
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::notebook::Format;
+
+    /// A Jupyter notebook whose cells are the given `(cell_type, source)`
+    /// pairs, in order.
+    fn build_notebook(cells: &[(&str, &str)]) -> AnyNotebook {
+        let mut notebook = crate::notebook::create(Format::Jupyter);
+        for (cell_type, source) in cells {
+            let index = notebook.cells().len();
+            let inserted = notebook.insert(index, cell_type, source);
+            assert!(inserted.is_ok(), "insert failed: {inserted:?}");
+        }
+        notebook
+    }
+
+    fn source_search(notebook: &AnyNotebook, query: &str) -> String {
+        let spec = SearchSpec {
+            query: Some(query.to_string()),
+            sources: true,
+            outputs: false,
+            only_failed: false,
+            cell_type: None,
+        };
+        let result = search(notebook.cells(), &spec, None, None);
+        search_markdown("review.ipynb", "b3:0123456789abcdef", notebook, &result)
+    }
+
+    /// The search view carries the same `title:` line as the read view.
+    #[test]
+    fn search_markdown_header_names_title_cell() {
+        let notebook = build_notebook(&[
+            ("markdown", "# Churn regression baseline\nBody\n"),
+            ("code", "needle = 1\n"),
+        ]);
+        let markdown = source_search(&notebook, "needle");
+        assert!(
+            markdown.starts_with(
+                "notebook: review.ipynb\ntitle: Churn regression baseline (cell 0)\nrevision: b3:0123456789abcdef\n"
+            ),
+            "{markdown}"
+        );
+        assert!(markdown.contains("### [1] code"), "{markdown}");
+    }
+
+    /// No title means no line, and the revision/cells header is unchanged.
+    #[test]
+    fn search_markdown_omits_missing_title() {
+        let notebook = build_notebook(&[("code", "needle = 1\n")]);
+        let markdown = source_search(&notebook, "needle");
+        assert!(
+            markdown.starts_with("notebook: review.ipynb\nrevision: b3:0123456789abcdef\n"),
+            "{markdown}"
+        );
+        assert!(!markdown.contains("\ntitle: "), "{markdown}");
+    }
+
+    /// The JSON view carries the same title facts, and omits both keys when
+    /// there is no title.
+    #[test]
+    fn search_json_adds_title_only_when_present() {
+        let notebook = build_notebook(&[
+            ("markdown", "# Churn regression baseline\nBody\n"),
+            ("code", "needle = 1\n"),
+        ]);
+        let spec = SearchSpec {
+            query: Some("needle".to_string()),
+            sources: true,
+            outputs: false,
+            only_failed: false,
+            cell_type: None,
+        };
+        let result = search(notebook.cells(), &spec, None, None);
+        let value = search_json("review.ipynb", "b3:0123456789abcdef", &notebook, &result);
+        assert_eq!(value["title"], "Churn regression baseline");
+        assert_eq!(value["title_cell"], 0);
+
+        let notebook = build_notebook(&[("code", "needle = 1\n")]);
+        let result = search(notebook.cells(), &spec, None, None);
+        let value = search_json("review.ipynb", "b3:0123456789abcdef", &notebook, &result);
+        assert!(value.get("title").is_none(), "{value}");
+        assert!(value.get("title_cell").is_none(), "{value}");
+    }
 }

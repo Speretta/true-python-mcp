@@ -108,15 +108,18 @@ pub struct CellInsertArgs {
 pub struct CellDeleteArgs {
     /// Path to the notebook file.
     pub path: PathBuf,
-    // The delete contract is carried by the tool description so the schema
-    // stays inside the advertised surface budget.
+    // The explicit-reference shape is carried by the tool description so the
+    // schema stays inside the advertised surface budget; the predicate fields
+    // below describe themselves.
     #[serde(default, deserialize_with = "deserialize_opt_json_or_string")]
     #[schemars(with = "JsonArraySchema<CellRef>")]
     pub cells: Option<Vec<CellRef>>,
+    /// FULL-source substring (Markdown and strings included); deletes every matching cell; not exact equality. Mutually exclusive with cells; dry_run=true previews.
     #[serde(default)]
     pub source_contains: Option<String>,
     #[serde(default)]
     pub dry_run: bool,
+    /// confirm=true for source_contains.
     #[serde(default)]
     pub confirm: bool,
     /// Current revision (from a read or the last mutation).

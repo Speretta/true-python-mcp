@@ -289,3 +289,40 @@ fn file_move_description_keeps_the_transfer_contract() {
     let copy = &descriptions["file_copy"];
     assert!(copy.contains("across volumes"), "cross-volume note: {copy}");
 }
+
+/// The `cell_delete` predicate parameters describe themselves in the
+/// generated schema, and the server instructions point at the predicate path
+/// and its post-delete verification.
+#[test]
+fn cell_delete_schema_describes_the_source_predicate() {
+    let mut server = Server::start(BIN, &[]);
+    let tools = server.tools();
+    let delete = tools["tools"]
+        .as_array()
+        .must()
+        .iter()
+        .find(|tool| tool["name"] == "cell_delete")
+        .must();
+    let properties = &delete["inputSchema"]["properties"];
+    let source = properties["source_contains"]["description"].as_str().must();
+    assert!(source.contains("FULL-source substring"), "{source}");
+    assert!(source.contains("Markdown and strings included"), "{source}");
+    assert!(source.contains("deletes every matching cell"), "{source}");
+    assert!(source.contains("not exact equality"), "{source}");
+    assert!(source.contains("Mutually exclusive with cells"), "{source}");
+    assert!(source.contains("dry_run=true"), "{source}");
+    let confirm = properties["confirm"]["description"].as_str().must();
+    assert!(confirm.contains("confirm=true"), "{confirm}");
+    assert!(confirm.contains("source_contains"), "{confirm}");
+
+    let instructions = server.instructions();
+    assert!(
+        instructions.contains("first source line only"),
+        "{instructions}"
+    );
+    assert!(
+        instructions.contains("cell_delete(source_contains"),
+        "{instructions}"
+    );
+    assert!(instructions.contains("0 matches"), "{instructions}");
+}

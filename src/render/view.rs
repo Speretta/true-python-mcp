@@ -36,13 +36,20 @@ pub fn notebook_markdown(
 ) -> String {
     let cells = notebook.cells();
     let mut out = String::with_capacity(markdown_capacity(cells, window));
+    let _ = writeln!(out, "notebook: {path}");
+    write_document_title(&mut out, cells);
     let _ = write!(
         out,
-        "notebook: {path}\nrevision: {revision}\ncells: {} ({}) · {}\n",
+        "revision: {revision}\ncells: {} ({}) · {}\n",
         cells.len(),
         cell_type_census(cells),
         notebook.format_label()
     );
+    if matches!(detail, Detail::Outline) {
+        out.push_str(
+            "outline: first source line per cell; bodies omitted; use notebook_search for content anywhere\n",
+        );
+    }
     if window.is_past_the_end(cells.len()) {
         out.push_str("\n(no cells in range)");
         return out;
@@ -63,6 +70,36 @@ pub fn notebook_markdown(
         }
     }
     out
+}
+
+/// The document title: the first markdown cell whose first non-empty line is
+/// an ATX H1 (`# ` after at most three leading spaces). Returns the 0-based
+/// cell index and the text after the leading `#`, first line only. A Python
+/// comment inside a code cell is not a title, and no H1 means no title:
+/// callers omit the header line rather than inventing one.
+pub(crate) fn document_title(cells: &[Cell]) -> Option<(usize, String)> {
+    cells.iter().enumerate().find_map(|(index, cell)| {
+        if !cell.is_markdown() {
+            return None;
+        }
+        let source = cell.source_text();
+        let first = crate::fs::logical_lines(&source)
+            .into_iter()
+            .find(|line| !line.trim().is_empty())?;
+        let indented = first.trim_start_matches(' ');
+        if first.len() - indented.len() > 3 {
+            return None;
+        }
+        let text = indented.strip_prefix("# ")?.trim();
+        (!text.is_empty()).then(|| (index, text.to_string()))
+    })
+}
+
+/// Append the `title:` header line when the notebook has a document title.
+fn write_document_title(out: &mut String, cells: &[Cell]) {
+    if let Some((index, title)) = document_title(cells) {
+        let _ = writeln!(out, "title: {} (cell {index})", inline_value(&title));
+    }
 }
 
 /// Capacity hint for a rendered notebook: the windowed cells' source bytes
@@ -167,7 +204,8 @@ fn write_cell_markdown(
 }
 
 /// One outline row: index, type, name, line count, first source line
-/// (truncated to [`OUTLINE_FIRST_LINE_BYTES`]). The navigational view of a
+/// (truncated to [`OUTLINE_FIRST_LINE_BYTES`]), and an explicit marker when
+/// the body has more lines than the one shown. The navigational view of a
 /// notebook, and the cheap way to verify a rename.
 fn write_cell_outline(out: &mut String, index: usize, cell: &Cell) {
     let source = cell.source_text();
@@ -180,7 +218,13 @@ fn write_cell_outline(out: &mut String, index: usize, cell: &Cell) {
     if let Some(name) = cell.marimo_name() {
         let _ = write!(out, " · name {}", inline_reference(name));
     }
-    let _ = writeln!(out, " · {line_count} lines · {first}");
+    let _ = write!(out, " · {line_count} lines · {first}");
+    let hidden = line_count.saturating_sub(1);
+    if hidden > 0 {
+        let noun = if hidden == 1 { "line" } else { "lines" };
+        let _ = write!(out, " … (+{hidden} {noun})");
+    }
+    out.push('\n');
 }
 
 /// Outline rows cap the first line so one huge line cannot defeat the
@@ -288,14 +332,19 @@ pub fn notebook_json(
             _ => cell_json(index, cell, with_outputs),
         })
         .collect();
-    json!({
+    let mut value = json!({
         "path": path,
         "revision": revision,
         "format": notebook.format_label(),
         "cell_count": notebook.cells().len(),
         "range": [window.start, window.end],
         "cells": cells,
-    })
+    });
+    if let Some((index, title)) = document_title(notebook.cells()) {
+        value["title"] = json!(title);
+        value["title_cell"] = json!(index);
+    }
+    value
 }
 
 fn outline_cell_json(index: usize, cell: &Cell) -> Value {
@@ -436,22 +485,4 @@ fn logical_line_count(text: &str) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The allocation-free counter must agree with the slice-building
-    /// original on every edge shape: empty text, unterminated final line,
-    /// bare and doubled terminators, CRLF.
-    #[test]
-    fn logical_line_count_matches_logical_lines() {
-        for text in [
-            "", "a", "a\n", "a\nb", "a\r\nb\n", "\n", "\n\n", "\r", "\r\n", "a\n\nb\n", "a\r\nb",
-        ] {
-            assert_eq!(
-                logical_line_count(text),
-                crate::fs::logical_lines(text).len(),
-                "line count mismatch for {text:?}"
-            );
-        }
-    }
-}
+mod tests;
