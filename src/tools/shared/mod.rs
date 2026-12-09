@@ -20,8 +20,8 @@ pub use edit::{
 };
 pub(crate) use io::with_notebook_if_changed;
 pub use io::{
-    blocking, check_cell_index, mutation_result, read_notebook, resolve_text_or_file, respond,
-    with_notebook,
+    blocking, check_cell_index, markdown_with_core, mutation_result, read_notebook,
+    resolve_text_or_file, respond, respond_with_core, with_notebook,
 };
 pub use on_error::OnError;
 pub(crate) use on_error::OnErrorSchema;

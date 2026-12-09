@@ -20,6 +20,7 @@ pub mod diagnostics;
 pub mod search;
 
 mod output;
+mod preview;
 
 pub use diagnostics::{Lint, diagnostic_line, diagnostics_markdown, finding_line};
 
@@ -81,13 +82,33 @@ fn is_inline_unsafe(ch: char) -> bool {
     ch == '`' || ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
-#[schemars(inline)]
 pub enum Format {
+    /// Markdown text. `md` is an accepted alias.
     #[default]
+    #[serde(alias = "md")]
     Markdown,
     Json,
+}
+
+impl schemars::JsonSchema for Format {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Format".into()
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "enum": ["markdown", "md", "json"],
+            "default": "markdown",
+            "description": "\"markdown\" (default; \"md\" is an alias) returns human-readable text; \"json\" returns the structured payload. Mutating tools also carry a revision in structuredContent when they answer in markdown."
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, schemars::JsonSchema)]

@@ -1,6 +1,10 @@
 //! Rendering of cell outputs: the one-line summary (`with_outputs =
 //! summary`) and the full payload views (`with_outputs = full`) with text
 //! inline, binaries described by size and ANSI-stripped tracebacks.
+//!
+//! `full` means full: there is no hidden byte cap. `output_limit` is the
+//! caller's explicit cap, and only then does the renderer truncate and say
+//! so.
 
 // As in the parent module, `fmt::Write for String` is infallible, so every
 // `write!` result is discarded with `let _ =`.
@@ -11,13 +15,9 @@ use serde_json::Value;
 use super::{Detail, WithOutputs, inline_value};
 use crate::notebook::{Cell, MimePart, OutputView};
 
-/// Maximum bytes shown per output payload in full mode; truncation backs off
-/// to a char boundary.
-const FULL_OUTPUT_BYTES: usize = 4000;
-
 /// Append the cell's output section to `out`, if it has one to render.
 /// `output_limit` caps each rendered payload in full mode (bytes); `None`
-/// keeps the default cap.
+/// keeps the whole payload.
 pub(super) fn write_outputs(
     out: &mut String,
     cell: &Cell,
@@ -162,16 +162,15 @@ fn render_output_full(output: &Value, detail: Detail, output_limit: Option<usize
 }
 
 fn truncate(text: &str, detail: Detail, output_limit: Option<usize>) -> String {
-    let cap = output_limit.unwrap_or(FULL_OUTPUT_BYTES);
-    match detail {
-        Detail::Full if text.len() <= cap => text.to_string(),
-        Detail::Full => format!(
+    match (detail, output_limit) {
+        (Detail::Full, Some(cap)) if text.len() > cap => format!(
             "{}\n... truncated ({} bytes total; raise output_limit to see more)",
             &text[..text.floor_char_boundary(cap)],
             text.len()
         ),
+        (Detail::Full, _) => text.to_string(),
         // Outline never renders output payloads; group it with brief.
-        Detail::Brief | Detail::Outline | Detail::Diff => {
+        (Detail::Brief | Detail::Outline | Detail::Diff, _) => {
             let lines: Vec<&str> = text.lines().collect();
             let shown = lines.len().min(10);
             let mut out = lines[..shown].join("\n");

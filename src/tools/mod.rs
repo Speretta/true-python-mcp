@@ -20,8 +20,8 @@ mod shared;
 pub(crate) use shared::with_notebook_if_changed;
 pub use shared::{
     Anchor, CellType, EditMode, EditOptions, OnError, OnStale, OneOrMany, apply_edit, blocking,
-    check_cell_index, check_edit_request, classify_anchor, mutation_result, read_notebook,
-    replace_anchor, resolve_text_or_file, respond, with_notebook,
+    check_cell_index, check_edit_request, classify_anchor, markdown_with_core, mutation_result,
+    read_notebook, replace_anchor, resolve_text_or_file, respond, respond_with_core, with_notebook,
 };
 pub(crate) use shared::{
     BatchMode, IndexSchema, JsonNullableObjectSchema, NonEmptyTextSchema, OnErrorSchema,

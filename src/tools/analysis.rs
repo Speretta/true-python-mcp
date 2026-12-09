@@ -23,6 +23,7 @@ use crate::tools::blocking;
 use crate::tools::cell::CellRef;
 use crate::tools::{
     OneOrMany, OneOrManySchema, Snapshots, deserialize_opt_one_or_many, read_notebook, respond,
+    respond_with_core,
 };
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -116,10 +117,18 @@ impl Tpmcp {
                 outcome.new_revision = Some(current);
                 outcome
             };
-            Ok(respond(
+            Ok(respond_with_core(
                 args.format,
                 || check_markdown(&args.path, &outcome),
                 || check_json(&args.path, &outcome),
+                || {
+                    json!({
+                        "ok": true,
+                        "summary": if outcome.changed { "ruff check applied fixes" } else { "ruff check" },
+                        "path": args.path.display().to_string(),
+                        "revision": &outcome.new_revision,
+                    })
+                },
             ))
         })
         .await
@@ -183,10 +192,30 @@ impl Tpmcp {
                     Ok((outcome, current))
                 })?
             };
-            Ok(respond(
+            let (status, revision) = match &outcome {
+                ruff::FormatOutcome::Unchanged => {
+                    ("unchanged", current_revision.clone().unwrap_or_default())
+                }
+                ruff::FormatOutcome::Written { new_revision } => {
+                    ("formatted", new_revision.clone())
+                }
+                ruff::FormatOutcome::WouldReformat { .. } => (
+                    "would_reformat",
+                    current_revision.clone().unwrap_or_default(),
+                ),
+            };
+            Ok(respond_with_core(
                 args.format,
                 || format_markdown(&args.path, &outcome, current_revision.as_deref()),
                 || format_json(&args.path, &outcome, current_revision.as_deref()),
+                || {
+                    json!({
+                        "ok": true,
+                        "summary": format!("ruff format: {status}"),
+                        "path": args.path.display().to_string(),
+                        "revision": revision,
+                    })
+                },
             ))
         })
         .await

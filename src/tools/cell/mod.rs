@@ -29,11 +29,11 @@ mod restore_initial;
 mod source_batch;
 mod structure;
 
-pub(crate) use request::resolve_indices;
 pub use request::{
     CellDeleteArgs, CellDuplicateArgs, CellEditArgs, CellEditEntry, CellInsertArgs, CellMoveArgs,
     CellRef, CellRestoreArgs, CellSetSourceArgs, CellSourceUpdate, CellUpdateArgs, DeletedCell,
 };
+pub(crate) use request::{resolve_index, resolve_indices};
 
 impl Tpmcp {
     /// The combined router for every cell tool, in declaration order.

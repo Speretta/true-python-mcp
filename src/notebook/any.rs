@@ -213,6 +213,20 @@ impl AnyNotebook {
         }
     }
 
+    /// Rename one cell's Jupyter id. Only one format has ids, so the marimo
+    /// arm refuses with a pointer at `name`; both are stable references that
+    /// survive reordering. Deliberately inherent on the enum for the same
+    /// reasons as [`Self::set_metadata`].
+    pub fn set_cell_id(&mut self, index: usize, id: &str) -> Result<Option<String>, Error> {
+        match self {
+            Self::Jupyter(notebook) => notebook.set_cell_id(index, id),
+            Self::Marimo(_) => Err(Error::invalid_input(
+                "cell ids are Jupyter-only: a marimo cell's stable reference is its name. Use \
+                 cell_update.name instead",
+            )),
+        }
+    }
+
     /// Restore a cell deleted by `cell_delete` from its full payload: the
     /// source plus the format extras (id, metadata, outputs, execution_count,
     /// attachments). Jupyter keeps every field the cell type allows and reuses

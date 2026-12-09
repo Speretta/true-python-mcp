@@ -111,6 +111,31 @@ pub fn respond(
     }
 }
 
+/// A markdown answer that still carries a compact machine envelope in
+/// `structuredContent`. Mutating tools use this so a caller that omitted
+/// `format` (or used the `md` alias) can chain the revision without parsing
+/// the human text.
+pub fn markdown_with_core(text: String, core: Value) -> CallToolResult {
+    let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
+    result.structured_content = Some(core);
+    result
+}
+
+/// [`respond`] for a mutating or analysis tool that must expose the same
+/// core envelope in both formats. `core` runs only for markdown; the JSON
+/// branch already carries its full payload.
+pub fn respond_with_core(
+    format: Format,
+    markdown: impl FnOnce() -> String,
+    json: impl FnOnce() -> Value,
+    core: impl FnOnce() -> Value,
+) -> CallToolResult {
+    match format {
+        Format::Markdown => markdown_with_core(markdown(), core()),
+        Format::Json => CallToolResult::structured(json()),
+    }
+}
+
 /// Standard confirmation returned by mutating tools: what happened, where,
 /// and the new revision to use for the next mutation. The extras are lazy:
 /// each format branch builds only its own payload, so a markdown caller
@@ -129,9 +154,16 @@ pub fn mutation_result(
     extra_markdown: impl FnOnce() -> Option<String>,
     extra_json: impl FnOnce() -> Value,
 ) -> CallToolResult {
-    respond(
-        format,
-        || {
+    let core = || {
+        json!({
+            "ok": true,
+            "summary": summary,
+            "path": path.display().to_string(),
+            "revision": new_revision,
+        })
+    };
+    match format {
+        Format::Markdown => {
             let mut out = format!(
                 "{summary}\npath: {}\nrevision: {new_revision}\n",
                 path.display()
@@ -140,20 +172,19 @@ pub fn mutation_result(
                 out.push('\n');
                 out.push_str(&extra);
             }
-            out
-        },
-        || {
-            let mut payload = serde_json::Map::new();
-            payload.insert("ok".into(), Value::Bool(true));
-            payload.insert("summary".into(), Value::String(summary.clone()));
-            payload.insert("path".into(), json!(path.display().to_string()));
-            payload.insert("revision".into(), Value::String(new_revision.to_string()));
-            if let Value::Object(extra) = extra_json() {
-                for (key, value) in extra {
-                    payload.insert(key, value);
+            markdown_with_core(out, core())
+        }
+        Format::Json => {
+            let payload = match (core(), extra_json()) {
+                (Value::Object(mut payload), Value::Object(extra)) => {
+                    for (key, value) in extra {
+                        payload.insert(key, value);
+                    }
+                    Value::Object(payload)
                 }
-            }
-            Value::Object(payload)
-        },
-    )
+                (payload, _) => payload,
+            };
+            CallToolResult::structured(payload)
+        }
+    }
 }

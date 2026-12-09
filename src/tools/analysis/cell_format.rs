@@ -10,7 +10,7 @@ use crate::render;
 use crate::render::Format;
 use crate::ruff;
 use crate::tools::cell::CellRef;
-use crate::tools::respond;
+use crate::tools::respond_with_core;
 
 // ---- per-cell formatting ----
 
@@ -127,10 +127,18 @@ pub(super) fn format_selected_cells(
             run(snapshot)
         })?
     };
-    Ok(respond(
+    Ok(respond_with_core(
         format,
         || cells_format_markdown(path, &reports, &revision, check),
         || cells_format_json(path, &reports, &revision, check),
+        || {
+            json!({
+                "ok": true,
+                "summary": format!("ruff format cells: {}", cells_status(&reports, check)),
+                "path": path.display().to_string(),
+                "revision": revision,
+            })
+        },
     ))
 }
 

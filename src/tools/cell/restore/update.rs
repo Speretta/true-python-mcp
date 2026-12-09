@@ -20,10 +20,13 @@ impl Tpmcp {
         title = "Update Cell Properties",
         description = "Change cell properties: type (code, markdown, raw), metadata (Jupyter \
                        only; full replace, previous value returned), clear outputs (Jupyter only), \
-                       and/or a marimo name \
-                       (\"\" clears it to def _()). cells: one reference or an array (index, \
+                       a marimo name \
+                       (\"\" clears it to def _()), and/or a Jupyter cell id (1-64 ASCII \
+                       letters, digits, '-' or '_'; unique; every other field preserved). cells: \
+                       one reference or an array (index, \
                        Jupyter id or marimo name). Omit it only to clear outputs everywhere \
-                       (name needs one target). At least one property. A rename changes only the \
+                       (name and id need one target). At least one property. A name rename \
+                       changes only the \
                        def name (decorators, async and annotations stay; an inline body is \
                        refused). Conversions disclose dropped outputs; a markdown/raw to code \
                        conversion that would drop attachments is refused unless \
@@ -48,9 +51,10 @@ impl Tpmcp {
                 && args.metadata.is_none()
                 && !args.clear_outputs
                 && args.name.is_none()
+                && args.id.is_none()
             {
                 return Err(Error::invalid_input(
-                    "provide at least one of cell_type, metadata, clear_outputs, name",
+                    "provide at least one of cell_type, metadata, clear_outputs, name, id",
                 ));
             }
             // Only clearing outputs may target "every code cell" implicitly;
@@ -80,14 +84,33 @@ impl Tpmcp {
                     }
                 }
             }
+            // The same rule for a Jupyter id rename.
+            if args.id.is_some() {
+                match args.cells.as_deref() {
+                    Some([_]) => {}
+                    Some(_) => {
+                        return Err(Error::invalid_input(
+                            "id changes one cell: cells must hold exactly one reference. \
+                             Rename the cells one call at a time, or drop id",
+                        ));
+                    }
+                    None => {
+                        return Err(Error::invalid_input(
+                            "id changes one cell and requires cells with exactly one \
+                             reference; omitting cells targets every code cell",
+                        ));
+                    }
+                }
+            }
             let requested_name = args.name.clone();
+            let requested_id = args.id.clone();
             let has_other_property =
                 args.cell_type.is_some() || args.metadata.is_some() || args.clear_outputs;
             let new_type = args
                 .cell_type
                 .as_ref()
                 .map(|kind| kind.as_str().to_string());
-            let ((updated, renamed, warning), new_revision) =
+            let ((updated, renamed, renamed_id, warning), new_revision) =
                 with_notebook_if_changed(&args.path, &args.revision, |notebook| {
                     let targets: Vec<usize> = match &args.cells {
                         Some(refs) => resolve_indices(notebook.cells(), refs)?,
@@ -95,10 +118,11 @@ impl Tpmcp {
                             .filter(|index| notebook.cells()[*index].cell_type == "code")
                             .collect(),
                     };
-                    // A name has exactly one target (checked above); remember
-                    // it before the loop consumes the list. The rename runs
-                    // after the fixup, so it adds the scaffold shift.
+                    // A name or id has exactly one target (checked above);
+                    // remember it before the loop consumes the list. Both run
+                    // after the fixup, so they add the scaffold shift.
                     let name_target = requested_name.as_ref().map(|_| targets[0]);
+                    let id_target = requested_id.as_ref().map(|_| targets[0]);
                     let mut updated = Vec::new();
                     // Disclosures are recorded with the pre-scaffold index:
                     // the fixup may insert the marimo `mo` cell at index 0,
@@ -212,9 +236,26 @@ impl Tpmcp {
                         }
                         _ => None,
                     };
+                    // A Jupyter id rename is last and touches only the `id`
+                    // field. A Jupyter notebook has no scaffold shift, but the
+                    // target is computed with it so the rule stays uniform.
+                    let renamed_id = match (&requested_id, id_target) {
+                        (Some(requested), Some(target)) => {
+                            let target = target + shift;
+                            let previous = notebook.cells()[target].id().map(str::to_string);
+                            if previous.as_deref() == Some(requested.as_str()) {
+                                Some((target, previous, false))
+                            } else {
+                                notebook.set_cell_id(target, requested)?;
+                                Some((target, previous, true))
+                            }
+                        }
+                        _ => None,
+                    };
                     let changed = has_other_property
-                        || renamed.as_ref().is_some_and(|outcome| outcome.renamed);
-                    Ok(((updated, renamed, warnings), changed))
+                        || renamed.as_ref().is_some_and(|outcome| outcome.renamed)
+                        || renamed_id.as_ref().is_some_and(|(_, _, changed)| *changed);
+                    Ok(((updated, renamed, renamed_id, warnings), changed))
                 })?;
             // The previous metadata is echoed so it can be restored from
             // the answer alone (the disclosure cell_set_metadata made).
@@ -235,7 +276,8 @@ impl Tpmcp {
             // already satisfied must not hide a conversion (or another
             // property) that did write. A no-op name alone is the only case
             // that says nothing was written.
-            let summary = match (&renamed, has_other_property) {
+            let name_renamed = renamed.as_ref().is_some_and(|outcome| outcome.renamed);
+            let base_summary = match (&renamed, has_other_property) {
                 (Some(outcome), false) if outcome.renamed => format!(
                     "renamed cell {} (0-based): {} -> {}",
                     outcome.index,
@@ -260,6 +302,24 @@ impl Tpmcp {
                     ),
                 },
                 _ => format!("updated {} cell(s)", updated.len()),
+            };
+            let requested_id_text = requested_id.as_deref().unwrap_or_default();
+            let summary = match &renamed_id {
+                Some((target, previous, true)) if !has_other_property && !name_renamed => format!(
+                    "renamed cell {target} (0-based) id: {} -> {requested_id_text}",
+                    id_display(previous.as_deref())
+                ),
+                Some((target, previous, true)) => format!(
+                    "renamed cell {target} (0-based) id: {} -> {requested_id_text}; updated {} \
+                     cell(s)",
+                    id_display(previous.as_deref()),
+                    updated.len()
+                ),
+                Some((target, _, false)) if !has_other_property && !name_renamed => format!(
+                    "cell {target} (0-based) already has id {requested_id_text}; nothing was \
+                     written"
+                ),
+                _ => base_summary,
             };
             // A name the parser normalized, and a name request that was
             // already satisfied alongside another change, are both disclosed
@@ -311,6 +371,19 @@ impl Tpmcp {
                     if let Some(note) = &normalization_note {
                         parts.push(note.clone());
                     }
+                    if let Some((target, previous, changed)) = &renamed_id {
+                        if *changed {
+                            parts.push(format!(
+                                "cell {target} id: {} -> {requested_id_text}",
+                                id_display(previous.as_deref())
+                            ));
+                        } else if has_other_property || name_renamed {
+                            parts.push(format!(
+                                "id unchanged: cell {target} (0-based) was already \
+                                 {requested_id_text}"
+                            ));
+                        }
+                    }
                     if let Some(warning) = &warning_text {
                         parts.push(warning.clone());
                     }
@@ -330,6 +403,12 @@ impl Tpmcp {
                     {
                         value["requested_name"] = json!(requested);
                     }
+                    if let Some((target, previous, changed)) = &renamed_id {
+                        value["cell"] = json!(target);
+                        value["previous_id"] = json!(previous);
+                        value["id"] = json!(requested_id);
+                        value["id_renamed"] = json!(changed);
+                    }
                     if let Some(warning) = &warning_text {
                         value["warning"] = json!(warning);
                     }
@@ -345,4 +424,9 @@ impl Tpmcp {
 /// marimo's anonymous slot.
 fn name_display(name: Option<&str>) -> &str {
     name.unwrap_or("_")
+}
+
+/// How an id appears in an answer: the stored id or `(none)`.
+fn id_display(id: Option<&str>) -> &str {
+    id.unwrap_or("(none)")
 }

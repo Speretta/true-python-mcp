@@ -7,6 +7,25 @@ release.
 
 ### Added
 
+- `notebook_read` caps each brief/outline preview line at 4,000 bytes (the
+  outline keeps its 80-byte navigation cap) and marks a cut line with
+  `… truncated (N bytes; use detail="full")`. `detail="full"` remains
+  uncapped. `with_outputs="full"` now returns the whole output payload when
+  `output_limit` is omitted; an explicit `output_limit` still truncates and
+  says so. There is no hidden output byte cap. `cell_insert` and
+  `cell_update` can assign or rename Jupyter cell ids (nbformat 4.5:
+  1-64 ASCII letters, digits, `-` or `_`, unique; outputs and metadata are
+  preserved on rename), and a marimo notebook refuses an id with a pointer
+  at `name`. `notebook_search` gains `cell` (index/id/name) to locate or
+  restrict one cell, and reports `failed_cells` even when a query filters
+  every failed cell out; markdown says
+  `N failed cell(s) exist; 0 match the query`. `format:"md"` is accepted as
+  an alias for markdown, and every mutating tool now returns
+  `{ok, summary, path, revision}` in `structuredContent` for markdown as
+  well as its human text. A regression suite covers the two-cell
+  `cell_move.cells` block move preserving ids, order, source, outputs and
+  metadata.
+
 - `cell_edit` and `cell_set_source` take a batch form: `edits` for surgical
   replacements and `updates` for whole-cell replacements, each one object or
   an array. `on_error` chooses what a failure writes: `atomic` (nothing;
@@ -58,6 +77,11 @@ release.
   write.
 
 ### Breaking changes
+
+- `NewCell`, `CellInsertArgs`, `CellUpdateArgs` and `NotebookSearchArgs` gain
+  public fields (`id` and `cell`). Deserialized tool calls are additive: an
+  existing call that omits them keeps its meaning. A downstream Rust struct
+  literal must add the new fields.
 
 - `CellEditArgs` and `CellSetSourceArgs` gain `edits`/`updates`, `on_error`
   and `dry_run`, and the single-form fields (`cell`, `old_string`,

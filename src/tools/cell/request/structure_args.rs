@@ -37,9 +37,14 @@ pub struct CellInsertArgs {
     /// Read the initial source from this file instead; mutually exclusive with source.
     #[serde(default)]
     pub source_file: Option<PathBuf>,
+    /// Jupyter cell id for the single-cell form (nbformat 4.5+): 1-64 ASCII
+    /// letters, digits, `-` or `_`; must be unique. Not with `cells`; put
+    /// `id` in each cell object instead. Rejected on a marimo notebook.
+    #[serde(default)]
+    pub id: Option<String>,
     /// Current revision (from a read or the last mutation).
     pub revision: String,
-    /// "markdown" (default) or "json".
+    /// "markdown" (default; "md" is an alias) or "json".
     #[serde(default)]
     pub format: Format,
 }
@@ -146,12 +151,17 @@ pub struct CellUpdateArgs {
     /// Python reports); the answer names any change. Jupyter has ids, not names.
     #[serde(default)]
     pub name: Option<String>,
+    /// New Jupyter cell id (nbformat 4.5+): 1-64 ASCII letters, digits, `-`
+    /// or `_`; must be unique. Needs exactly one cell in `cells`; every other
+    /// field is preserved. Rejected on a marimo notebook (use `name`).
+    #[serde(default)]
+    pub id: Option<String>,
     /// Allow a markdown/raw to code conversion that drops attachments.
     #[serde(default)]
     pub drop_attachments: bool,
     /// Current revision (from a read or the last mutation).
     pub revision: String,
-    /// "markdown" (default) or "json".
+    /// "markdown" (default; "md" is an alias) or "json".
     #[serde(default)]
     pub format: Format,
 }

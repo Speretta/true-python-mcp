@@ -17,6 +17,7 @@ use crate::fs;
 use crate::notebook::{AnyNotebook, Notebook};
 use crate::render::Format;
 use crate::tools::BatchMode;
+use crate::tools::markdown_with_core;
 
 use super::format_hint::{self, BatchHint};
 use super::request::CellRef;
@@ -156,18 +157,21 @@ pub(super) fn finish(
     outcome: BatchOutcome,
 ) -> CallToolResult {
     let summary = summary(verb, &outcome);
-    let payload = payload(path, &summary, &outcome);
+    let core = json!({
+        "ok": outcome.ok(),
+        "summary": &summary,
+        "path": path.display().to_string(),
+        "revision": &outcome.revision,
+    });
     if outcome.is_error() {
         let mut result =
             CallToolResult::error(vec![ContentBlock::text(markdown(path, &summary, &outcome))]);
-        result.structured_content = Some(payload);
+        result.structured_content = Some(payload(path, &summary, &outcome));
         result
     } else {
         match format {
-            Format::Markdown => CallToolResult::success(vec![ContentBlock::text(markdown(
-                path, &summary, &outcome,
-            ))]),
-            Format::Json => CallToolResult::structured(payload),
+            Format::Markdown => markdown_with_core(markdown(path, &summary, &outcome), core),
+            Format::Json => CallToolResult::structured(payload(path, &summary, &outcome)),
         }
     }
 }

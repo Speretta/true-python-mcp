@@ -214,7 +214,10 @@ fn stream_path_source_into_cells_and_files() {
     );
     assert!(!err, "{text}");
     rev = revision_of(&text);
-    let (err, _, sc) = server.call("notebook_read", json!({"path": nb, "format": "json"}));
+    let (err, _, sc) = server.call(
+        "notebook_read",
+        json!({"path": nb, "format": "json", "detail": "full"}),
+    );
     assert!(!err, "{sc}");
     assert_eq!(sc["cells"][1]["source"], payload);
 
@@ -225,7 +228,10 @@ fn stream_path_source_into_cells_and_files() {
     );
     assert!(!err, "{text}");
     rev = revision_of(&text);
-    let (err, _, sc) = server.call("notebook_read", json!({"path": nb, "format": "json"}));
+    let (err, _, sc) = server.call(
+        "notebook_read",
+        json!({"path": nb, "format": "json", "detail": "full"}),
+    );
     assert!(!err, "{sc}");
     assert_eq!(sc["cells"][0]["source"], payload);
 

@@ -8,6 +8,7 @@ use similar::{ChangeTag, TextDiff};
 use crate::notebook::{AnyNotebook, Cell, Notebook, SourceText};
 
 use super::output::{self, summarize, write_outputs};
+use super::preview::{OUTLINE_FIRST_LINE_BYTES, PREVIEW_LINE_BYTES, preview_line};
 use super::{Detail, Window, WithOutputs, inline_reference, inline_value};
 
 const BRIEF_SOURCE_LINES: usize = 40;
@@ -203,14 +204,13 @@ fn write_cell_markdown(
     write_outputs(out, cell, detail, with_outputs, output_limit);
 }
 
-/// One outline row: index, type, name, line count, first source line
-/// (truncated to [`OUTLINE_FIRST_LINE_BYTES`]), and an explicit marker when
-/// the body has more lines than the one shown. The navigational view of a
-/// notebook, and the cheap way to verify a rename.
+/// One outline row: index, type, name, line count and a capped first source
+/// line; an explicit marker says how many body lines are hidden.
 fn write_cell_outline(out: &mut String, index: usize, cell: &Cell) {
     let source = cell.source_text();
     let line_count = logical_line_count(&source);
-    let first = inline_value(outline_first_line(&source));
+    // Cap before sanitizing: the marker must survive the inline clean-up.
+    let first = outline_first_line_preview(&source);
     let _ = write!(out, "### [{index}] {}", inline_value(&cell.cell_type));
     if let Some(kind) = cell.block_label() {
         let _ = write!(out, " ({})", inline_value(kind));
@@ -218,7 +218,7 @@ fn write_cell_outline(out: &mut String, index: usize, cell: &Cell) {
     if let Some(name) = cell.marimo_name() {
         let _ = write!(out, " · name {}", inline_reference(name));
     }
-    let _ = write!(out, " · {line_count} lines · {first}");
+    let _ = write!(out, " · {line_count} lines · {}", inline_reference(&first));
     let hidden = line_count.saturating_sub(1);
     if hidden > 0 {
         let noun = if hidden == 1 { "line" } else { "lines" };
@@ -227,11 +227,16 @@ fn write_cell_outline(out: &mut String, index: usize, cell: &Cell) {
     out.push('\n');
 }
 
-/// Outline rows cap the first line so one huge line cannot defeat the
-/// navigational view; truncation backs off to a char boundary.
-const OUTLINE_FIRST_LINE_BYTES: usize = 80;
+/// The outline's first line: the navigation cap plus the truncation marker.
+fn outline_first_line_preview(source: &str) -> std::borrow::Cow<'_, str> {
+    let first = crate::fs::logical_lines(source)
+        .first()
+        .map(|line| line.trim())
+        .unwrap_or("");
+    preview_line(first, OUTLINE_FIRST_LINE_BYTES)
+}
 
-/// The trimmed first source line, capped at [`OUTLINE_FIRST_LINE_BYTES`].
+/// The trimmed first source line, capped for the JSON view without a marker.
 fn outline_first_line(source: &str) -> &str {
     let first = crate::fs::logical_lines(source)
         .first()
@@ -271,7 +276,10 @@ fn write_source_block(
             Detail::Full => {
                 let _ = writeln!(out, "{:>4} | {line}", number + 1);
             }
-            Detail::Brief | Detail::Outline | Detail::Diff => {
+            Detail::Brief | Detail::Outline => {
+                let _ = writeln!(out, "{}", preview_line(line, PREVIEW_LINE_BYTES));
+            }
+            Detail::Diff => {
                 let _ = writeln!(out, "{line}");
             }
         }
@@ -329,7 +337,7 @@ pub fn notebook_json(
         .cells(notebook.cells())
         .map(|(index, cell)| match detail {
             Detail::Outline => outline_cell_json(index, cell),
-            _ => cell_json(index, cell, with_outputs),
+            _ => cell_json(index, cell, with_outputs, detail),
         })
         .collect();
     let mut value = json!({
@@ -418,11 +426,16 @@ fn warn_attachments(index: usize, cell: &Cell, warnings: &mut Vec<String>) {
     ));
 }
 
-fn cell_json(index: usize, cell: &Cell, with_outputs: WithOutputs) -> Value {
-    // Bind the concatenated source once: both `line_count` and `"source"`
-    // derive from it (concatenating per cell is the expensive part).
+fn cell_json(index: usize, cell: &Cell, with_outputs: WithOutputs, detail: Detail) -> Value {
+    // Bind the concatenated source once: both `line_count` and `"source"` derive from it.
     let source = cell.source_text();
     let line_count = logical_line_count(&source);
+    // Brief is a preview in JSON too; full never caps.
+    let preview =
+        matches!(detail, Detail::Brief).then(|| preview_line(&source, PREVIEW_LINE_BYTES));
+    let truncated = preview
+        .as_ref()
+        .is_some_and(|preview| preview.len() != source.len());
     let mut value = json!({
         "index": index,
         "cell_type": cell.cell_type,
@@ -433,8 +446,11 @@ fn cell_json(index: usize, cell: &Cell, with_outputs: WithOutputs) -> Value {
         "source_bytes": source.len(),
         "ends_with_newline": source.ends_with('\n'),
         "eol": eol_label(&source),
-        "source": source,
+        "source": preview.as_deref().unwrap_or(&source),
     });
+    if truncated {
+        value["source_truncated"] = json!(true);
+    }
     // Outputs render for code cells only; `None` never reaches the JSON.
     let cell_outputs = || cell.outputs().to_vec();
     match with_outputs {
@@ -449,10 +465,8 @@ fn cell_json(index: usize, cell: &Cell, with_outputs: WithOutputs) -> Value {
     value
 }
 
-/// The source's line-ending shape: `none` for a source without a newline,
-/// `crlf` when every newline is preceded by CR, `lf` when none is, and
-/// `mixed` otherwise. One small string a caller can branch on instead of
-/// re-deriving from the bytes.
+/// The source's line-ending shape: `none`, `crlf`, `lf`, or `mixed`, so a
+/// caller can branch without re-deriving it from the bytes.
 fn eol_label(text: &str) -> &'static str {
     let newlines = text.bytes().filter(|byte| *byte == b'\n').count();
     if newlines == 0 {
@@ -473,9 +487,7 @@ fn eol_label(text: &str) -> &'static str {
 }
 
 /// Number of lines [`crate::fs::logical_lines`] would yield, in one byte
-/// scan and without allocating the line slice: every `'\n'` terminates one
-/// line, and a non-empty text not ending in `'\n'` has one unterminated
-/// final line. Empty text has no lines.
+/// scan and without allocating the line slice.
 fn logical_line_count(text: &str) -> usize {
     if text.is_empty() {
         return 0;

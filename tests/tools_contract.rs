@@ -76,12 +76,13 @@ fn descriptions_keep_the_canonical_examples_and_rules() {
     }
     let insert = &descriptions["cell_insert"];
     assert!(
-        !insert.contains("Jupyter id") && !insert.contains("marimo name"),
-        "cell_insert takes an integer position, not a CellRef: {insert}"
+        insert.contains("Jupyter cell id") && insert.contains("marimo uses `name`"),
+        "cell_insert advertises id assignment and the marimo rule: {insert}"
     );
     assert!(
-        insert.contains("0-based insertion position") && insert.contains("not accepted here"),
-        "cell_insert must state that ids/names are not accepted: {insert}"
+        insert.contains("0-based insertion position")
+            && insert.contains("cell references are not accepted here"),
+        "cell_insert takes an integer position, not a CellRef: {insert}"
     );
     let insert_schema = tools["tools"]
         .as_array()
@@ -94,6 +95,12 @@ fn descriptions_keep_the_canonical_examples_and_rules() {
             .get("cell")
             .is_none(),
         "cell_insert has no cell reference property: {insert_schema}"
+    );
+    assert!(
+        insert_schema["inputSchema"]["properties"]
+            .get("id")
+            .is_some(),
+        "cell_insert advertises its id assignment: {insert_schema}"
     );
     let index_schema =
         serde_json::to_string(&insert_schema["inputSchema"]["properties"]["index"]).must();
@@ -138,6 +145,15 @@ fn descriptions_keep_the_canonical_examples_and_rules() {
         read_schema["inputSchema"]["additionalProperties"], false,
         "notebook_read rejects fields it does not declare: {read_schema}"
     );
+    // The format enum advertises the markdown, md and json spellings.
+    let format_schema =
+        serde_json::to_string(&read_schema["inputSchema"]["properties"]["format"]).must();
+    for spelling in ["markdown", "md", "json"] {
+        assert!(
+            format_schema.contains(&format!("\"{spelling}\"")),
+            "notebook_read format advertises {spelling}: {format_schema}"
+        );
+    }
 
     // Cell type: markdown is raw text, computed values are code cells with an
     // f-string wrapper.

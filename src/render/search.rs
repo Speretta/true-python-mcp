@@ -55,11 +55,15 @@ pub struct Search {
     /// What was searched: "source", "output" or "both".
     pub scope: &'static str,
     pub only_failed: bool,
+    /// The one cell this search was restricted to, when `cell` was given.
+    pub cell: Option<usize>,
     pub hits: Vec<CellHits>,
     /// Total matching cells in the notebook (before paging).
     pub matched_cells: usize,
     /// Total evidence lines in the notebook (before paging).
     pub matched_lines: usize,
+    /// Total cells with a stored error output, regardless of the query.
+    pub failed_cells: usize,
     /// Matching cells left after this page (window plus cap).
     pub more: usize,
     /// An honest note about what the search could not look at (marimo files
@@ -73,6 +77,7 @@ pub struct SearchSpec {
     pub sources: bool,
     pub outputs: bool,
     pub only_failed: bool,
+    pub cell: Option<usize>,
     pub cell_type: Option<String>,
 }
 
@@ -85,9 +90,13 @@ pub fn search(
     limit: Option<usize>,
 ) -> Search {
     let needle = spec.query.as_ref().map(|query| query.to_lowercase());
+    let failed_cells = cells.iter().filter(|cell| has_failed_output(cell)).count();
     let mut matched = Vec::new();
     let mut matched_lines = 0;
     for (index, cell) in cells.iter().enumerate() {
+        if spec.cell.is_some_and(|wanted| wanted != index) {
+            continue;
+        }
         if let Some(wanted) = &spec.cell_type
             && cell.cell_type != *wanted
         {
@@ -128,8 +137,13 @@ pub fn search(
         }
         let is_hit = if needle.is_some() {
             !hits.is_empty()
-        } else {
+        } else if spec.only_failed {
             error.is_some()
+        } else {
+            // With no query and no only_failed, the only meaningful search
+            // is one restricted to a cell: return it as the identity hit so
+            // an agent can locate it by id or name.
+            spec.cell == Some(index)
         };
         if !is_hit {
             continue;
@@ -160,12 +174,21 @@ pub fn search(
             _ => "source",
         },
         only_failed: spec.only_failed,
+        cell: spec.cell,
         hits: matched.into_iter().skip(start).take(end - start).collect(),
         matched_cells,
         matched_lines,
+        failed_cells,
         more,
         note: None,
     }
+}
+
+/// Whether `cell` stores at least one error output.
+fn has_failed_output(cell: &Cell) -> bool {
+    cell.outputs()
+        .iter()
+        .any(|output| OutputView::new(output).error_identity().is_some())
 }
 
 /// The stored error identity of `cell`, if it failed when it ran: the first
@@ -226,13 +249,40 @@ pub fn search_markdown(
                 search.scope, search.matched_cells, search.matched_lines
             );
         }
-        (None, _) => {
+        (None, true) => {
             let _ = writeln!(
                 out,
                 "failed cells: {} (stored error outputs)",
-                search.matched_cells
+                search.failed_cells
             );
         }
+        (None, false) => match search.cell {
+            Some(cell) => {
+                let _ = writeln!(
+                    out,
+                    "cell: {cell} (0-based; identity hit, no content filter)"
+                );
+            }
+            None => out.push_str("search: all cells\n"),
+        },
+    }
+    if search.query.is_some() && search.failed_cells > 0 {
+        let _ = writeln!(
+            out,
+            "failed cells: {} (stored error outputs)",
+            search.failed_cells
+        );
+    }
+    if search.only_failed
+        && search.query.is_some()
+        && search.failed_cells > 0
+        && search.matched_cells < search.failed_cells
+    {
+        let _ = writeln!(
+            out,
+            "note: {} failed cell(s) exist; {} match the query",
+            search.failed_cells, search.matched_cells
+        );
     }
     if let Some(note) = &search.note {
         let _ = writeln!(out, "note: {note}");
@@ -313,8 +363,10 @@ pub fn search_json(path: &str, revision: &str, notebook: &AnyNotebook, search: &
         "query": search.query,
         "search_scope": search.scope,
         "only_failed": search.only_failed,
+        "cell": search.cell,
         "matched_cells": search.matched_cells,
         "matched_lines": search.matched_lines,
+        "failed_cells": search.failed_cells,
         "more": search.more,
         "note": search.note,
         "hits": hits,
@@ -349,6 +401,7 @@ mod tests {
             sources: true,
             outputs: false,
             only_failed: false,
+            cell: None,
             cell_type: None,
         };
         let result = search(notebook.cells(), &spec, None, None);
@@ -397,6 +450,7 @@ mod tests {
             sources: true,
             outputs: false,
             only_failed: false,
+            cell: None,
             cell_type: None,
         };
         let result = search(notebook.cells(), &spec, None, None);

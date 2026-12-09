@@ -117,7 +117,10 @@ impl ServerHandler for Tpmcp {
                  notebook_search that the literal has 0 matches before claiming success. \
                  ruff_check lints .py, .pyi and .ipynb (notebook diagnostics carry a 0-based \
                  cell index) and ruff_format formats them. Every mutating notebook, cell and \
-                 analysis tool requires the current revision and returns the new one. Use the \
+                 analysis tool requires the current revision and returns the new one. \
+                 `format:\"md\"` is an alias for markdown; every mutating tool also returns its \
+                 revision in structuredContent when it answers in markdown, so automation can \
+                 chain without `format:\"json\"`. Use the \
                  revision returned by the last mutation. cell_edit may apply a single edit onto \
                  a newer revision when the cell is addressed by id or name and old_string still \
                  matches; cell_set_source and every other mutation need the current revision, \

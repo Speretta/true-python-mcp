@@ -8,6 +8,7 @@ use serde::Deserialize;
 
 use crate::notebook::Format as NotebookFormat;
 use crate::render::{Detail, Format, WithOutputs};
+use crate::tools::cell::CellRef;
 use crate::tools::{
     CellType, IndexSchema, OneOrMany, OneOrManyItem, OneOrManySchema, deserialize_opt_index,
     deserialize_opt_one_or_many, excerpt,
@@ -18,15 +19,17 @@ use crate::tools::{
 pub struct NotebookReadArgs {
     /// Path to the notebook file (.ipynb or marimo .py).
     pub path: PathBuf,
-    /// "brief" (default) truncates; "full" numbers source lines and renders
-    /// outputs fully; "outline" lists cells; "diff" compares sources with a
-    /// baseline (see `base`).
+    /// "brief" (default) previews up to 40 source lines, each capped at
+    /// 4,000 bytes; "full" numbers every source line and renders the whole
+    /// source; "outline" lists cells by first line; "diff" compares sources
+    /// with a baseline (see `base`).
     #[serde(default)]
     pub detail: Detail,
     /// Baseline for detail=diff: "initial" (default), "last_read", or a
     /// retained read revision.
     pub base: Option<String>,
-    /// "none", "summary" (default) or "full" output rendering.
+    /// "none", "summary" (default) or "full" output rendering. "full" has no
+    /// hidden cap; `output_limit` is the explicit one.
     #[serde(default)]
     pub with_outputs: WithOutputs,
     /// First cell index (0-based, default 0). Integer or decimal string.
@@ -37,7 +40,8 @@ pub struct NotebookReadArgs {
     #[serde(default, deserialize_with = "deserialize_opt_index")]
     #[schemars(with = "Option<IndexSchema>")]
     pub limit: Option<usize>,
-    /// Cap per output payload in full mode, in bytes (default 4000). Integer
+    /// Cap per output payload in full mode, in bytes. Omit for the whole
+    /// payload; the source is controlled by `detail`, not this field. Integer
     /// or decimal string.
     #[serde(default, deserialize_with = "deserialize_opt_index")]
     #[schemars(with = "Option<IndexSchema>")]
@@ -47,7 +51,7 @@ pub struct NotebookReadArgs {
     /// fatal.
     #[serde(default)]
     pub diagnostics: DiagnosticsLevel,
-    /// "markdown" (default) or "json".
+    /// "markdown" (default; "md" is an alias) or "json".
     #[serde(default)]
     pub format: Format,
 }
@@ -65,7 +69,7 @@ pub enum SearchScope {
 pub struct NotebookSearchArgs {
     /// Path to the notebook file.
     pub path: PathBuf,
-    /// Case-insensitive substring; required unless only_failed is set.
+    /// Case-insensitive substring. Optional when only_failed or cell is set.
     #[serde(default)]
     pub query: Option<String>,
     /// "source" (default), "output" (Jupyter only), or "both".
@@ -74,6 +78,11 @@ pub struct NotebookSearchArgs {
     /// Only cells that failed when the notebook ran (stored error outputs).
     #[serde(default)]
     pub only_failed: bool,
+    /// Restrict the search to this cell (0-based index, Jupyter id or marimo
+    /// name). With no query and no only_failed, returns the cell itself as
+    /// the one hit so an agent can locate it by id or name.
+    #[serde(default)]
+    pub cell: Option<CellRef>,
     /// Only cells of this type.
     #[serde(default)]
     pub cell_type: Option<CellType>,
@@ -87,7 +96,7 @@ pub struct NotebookSearchArgs {
     #[serde(default, deserialize_with = "deserialize_opt_index")]
     #[schemars(with = "Option<IndexSchema>")]
     pub limit: Option<usize>,
-    /// "markdown" (default) or "json".
+    /// "markdown" (default; "md" is an alias) or "json".
     #[serde(default)]
     pub format: Format,
 }
@@ -114,6 +123,10 @@ pub struct NewCell {
     /// Read the initial source from this file instead.
     #[serde(default)]
     pub source_file: Option<PathBuf>,
+    /// Jupyter cell id to assign (nbformat 4.5+): 1-64 ASCII letters, digits,
+    /// `-` or `_`; must be unique. Rejected on a marimo notebook.
+    #[serde(default)]
+    pub id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -123,7 +136,7 @@ pub struct NotebookCreateArgs {
     /// .ipynb Jupyter or .py marimo. A .md target is a conversion: use
     /// notebook_convert.
     pub path: PathBuf,
-    /// Initial cells: one object or an array; a single item is treated as one element; each is `{cell_type, source}`.
+    /// Initial cells: one object or an array; a single item is treated as one element; each is `{cell_type, source, id?}` (id assigns a Jupyter cell id).
     #[serde(default, deserialize_with = "deserialize_opt_one_or_many")]
     #[schemars(with = "OneOrManySchema<NewCell>")]
     pub cells: Option<OneOrMany<NewCell>>,
@@ -136,7 +149,7 @@ pub struct NotebookCreateArgs {
     /// PEP 723 requires-python for a fresh marimo notebook (e.g. ">=3.12").
     #[serde(default)]
     pub requires_python: Option<String>,
-    /// "markdown" (default) or "json".
+    /// "markdown" (default; "md" is an alias) or "json".
     #[serde(default)]
     pub format: Format,
 }

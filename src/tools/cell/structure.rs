@@ -21,11 +21,15 @@ impl Tpmcp {
         title = "Insert Cell",
         description = "Insert cells (code, markdown, raw) at a 0-based index; omit it to append. \
                        index accepts an integer or a decimal string. Creates a FRESH cell (new \
-                       id, empty outputs/metadata); use cell_move to keep identity, or \
-                       read+insert to copy (ids are never copied). Pass cells or cell_type with \
+                       id, empty outputs/metadata) unless you assign a Jupyter cell id with the \
+                       single-form `id` or each `cells[].id`: an id is 1-64 ASCII letters, \
+                       digits, '-' or '_' and must be unique; marimo uses `name`, so an id is \
+                       refused there. Use cell_move to keep identity, or read+insert to copy \
+                       (ids are never copied automatically). Pass cells or cell_type with \
                        source; source may be empty, and source_file streams a large payload. \
-                       Returns the new revision. index is a 0-based \
-                       insertion position; ids and names are not accepted here. Markdown cells \
+                       Returns the new revision and the inserted indexes (an assigned id is \
+                       echoed). index is a 0-based insertion position; cell references are not \
+                       accepted here. Markdown cells \
                        take raw Markdown text: choose the markdown cell type and pass the text. \
                        Do not write `mo.md(...)`; tpmcp adds the wrapper. For a computed value, \
                        use a code cell whose source is `mo.md(f\"...\")`. Example: \
@@ -45,7 +49,14 @@ impl Tpmcp {
             // A batch (`cells`) and the single-cell form are mutually
             // exclusive; an empty source is a valid empty cell here (unlike
             // cell_set_source), so neither param set is not an error.
-            let mut batch: Vec<(String, String)> = Vec::new();
+            if args.cells.is_some() && args.id.is_some() {
+                return Err(Error::invalid_input(
+                    "id applies to the single-cell form; put `id` in each cell object when \
+                     using `cells`",
+                ));
+            }
+            let single_id = args.id;
+            let mut batch: Vec<(String, String, Option<String>)> = Vec::new();
             match (args.cells, args.cell_type) {
                 (Some(cells), None) => {
                     for cell in cells {
@@ -62,7 +73,7 @@ impl Tpmcp {
                         } else {
                             cell.source
                         };
-                        batch.push((cell.cell_type.as_str().to_string(), source));
+                        batch.push((cell.cell_type.as_str().to_string(), source, cell.id));
                     }
                     if batch.is_empty() {
                         return Err(Error::invalid_input("cells must not be empty"));
@@ -79,7 +90,7 @@ impl Tpmcp {
                         (None, Some(path)) => fs::read(&path)?.content,
                         (None, None) => String::new(),
                     };
-                    batch.push((cell_type.as_str().to_string(), source));
+                    batch.push((cell_type.as_str().to_string(), source, single_id));
                 }
                 (Some(_), Some(_)) => {
                     return Err(Error::invalid_input(
@@ -99,8 +110,13 @@ impl Tpmcp {
                     // first markdown cell, shifting the not-yet-inserted
                     // cells: the batch used to land out of order and the
                     // returned indexes went stale.
-                    for (offset, (cell_type, source)) in batch.iter().enumerate() {
+                    for (offset, (cell_type, source, id)) in batch.iter().enumerate() {
                         notebook.insert_new(start + offset, cell_type, source)?;
+                        // A requested id is assigned before the fixup: the
+                        // cell keeps it when the scaffold shifts the batch.
+                        if let Some(id) = id {
+                            notebook.set_cell_id(start + offset, id)?;
+                        }
                     }
                     // One fixup pass after the batch, aimed at the first
                     // inserted markdown cell. The scaffold is always inserted
@@ -108,7 +124,7 @@ impl Tpmcp {
                     // cells the fixup added.
                     let markdown_index = batch
                         .iter()
-                        .position(|(cell_type, _)| cell_type == "markdown")
+                        .position(|(cell_type, _, _)| cell_type == "markdown")
                         .map(|offset| start + offset);
                     let notices = match markdown_index {
                         Some(index) => notebook.finalize_mutation(index)?,
@@ -116,11 +132,18 @@ impl Tpmcp {
                     };
                     let shift = notebook.cells().len() - before - batch.len();
                     let mut inserted = Vec::with_capacity(batch.len());
-                    for (offset, (cell_type, _)) in batch.iter().enumerate() {
-                        inserted.push(json!({
-                            "index": start + offset + shift,
+                    for (offset, (cell_type, _, requested_id)) in batch.iter().enumerate() {
+                        let final_index = start + offset + shift;
+                        let mut entry = json!({
+                            "index": final_index,
                             "cell_type": cell_type,
-                        }));
+                        });
+                        if requested_id.is_some()
+                            && let Some(id) = notebook.cells()[final_index].id()
+                        {
+                            entry["id"] = json!(id);
+                        }
+                        inserted.push(entry);
                     }
                     let warning = (!notices.is_empty()).then(|| notices.join("\n\n"));
                     Ok((start + shift, inserted, warning))

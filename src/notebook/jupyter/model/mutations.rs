@@ -24,6 +24,38 @@ impl JupyterNotebook {
         Ok(previous.unwrap_or_else(|| Value::Object(Map::new())))
     }
 
+    /// Assign a caller-chosen Jupyter cell id. nbformat 4.5 defines an id as
+    /// 1-64 characters from `[A-Za-z0-9_-]`; the validator is byte-wise (no
+    /// regex) and uniqueness is checked against every other cell. Only the
+    /// `id` field changes, so outputs, metadata and execution_count stay
+    /// exactly as they were.
+    pub fn set_cell_id(&mut self, index: usize, id: &str) -> Result<Option<String>, Error> {
+        check_index(self.cells.len(), index)?;
+        if self.nbformat_minor() < 5 {
+            return Err(Error::invalid_input(format!(
+                "cell ids require nbformat 4.5 or newer; this notebook is nbformat 4.{}",
+                self.nbformat_minor()
+            )));
+        }
+        if !is_valid_cell_id(id) {
+            return Err(Error::invalid_input(format!(
+                "cell id {id:?} is not valid: an id is 1-64 characters from ASCII letters, \
+                 digits, '-' and '_'"
+            )));
+        }
+        if let Some(owner) = self.cells.iter().position(|cell| cell.id() == Some(id))
+            && owner != index
+        {
+            return Err(Error::invalid_input(format!(
+                "cell id {id:?} is already used by cell {owner}; ids must be unique"
+            )));
+        }
+        let previous = self.cells[index]
+            .extra
+            .insert("id".into(), Value::String(id.to_string()));
+        Ok(previous.and_then(|value| value.as_str().map(str::to_string)))
+    }
+
     /// [`Notebook::set_type`] with a disclosure of what the conversion could
     /// not carry. Code to markdown/raw drops `outputs` and
     /// `execution_count`; markdown/raw to code drops `attachments` because a

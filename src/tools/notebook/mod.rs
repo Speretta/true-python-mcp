@@ -34,11 +34,16 @@ impl Tpmcp {
     #[tool(
         title = "Read Notebook",
         description = "Read a notebook (Jupyter .ipynb or marimo .py) as indexed markdown or \
-                       JSON. detail=outline lists cells without bodies; detail=diff compares \
+                       JSON. detail=brief (default) previews up to 40 source lines with each \
+                       line capped at 4,000 bytes and marked when truncated; detail=full \
+                       numbers every line and returns the full source; detail=outline lists \
+                       cells by first line; detail=diff compares \
                        sources with a recorded baseline (base=initial, last_read, or the \
                        initial/most recent read revision) and reports changed/added/removed \
                        cells; diagnostics attaches validation \
-                       and lint findings. start/limit page through cells. Returns the revision. \
+                       and lint findings. start/limit page through cells. with_outputs=full \
+                       returns whole output payloads unless output_limit names a cap. Returns \
+                       the revision. \
                        Never read notebooks as raw JSON or Python. A non-notebook (.md export, corrupt .ipynb, any readable text) \
                        comes back as raw numbered lines under a fallback marker; there \
                        start/limit page lines. Example: \
@@ -85,7 +90,11 @@ impl Tpmcp {
         description = "Find cells without reading the notebook: a case-insensitive substring \
                        in cell sources and/or stored outputs (search_scope), or only the cells \
                        that failed when the notebook ran (only_failed) with the error name, \
-                       value and a capped traceback. Returns only matching cells with the \
+                       value and a capped traceback. cell (index, Jupyter id or marimo name) \
+                       restricts the search to one cell; with no query and no only_failed it \
+                       returns that cell as an identity hit so an agent can locate it by id or \
+                       name. The answer reports failed_cells even when a query filters them out. \
+                       Returns only matching cells with the \
                        location of each match (source:N, output N:line). Non-notebooks search \
                        as raw text; marimo has no outputs. start/limit page through matches. Example: {\"query\": \"total\"}.",
         annotations(
@@ -100,8 +109,10 @@ impl Tpmcp {
         Parameters(args): Parameters<NotebookSearchArgs>,
     ) -> Result<CallToolResult, Error> {
         blocking(move || {
-            if args.query.is_none() && !args.only_failed {
-                return Err(Error::invalid_input("provide a query and/or only_failed"));
+            if args.query.is_none() && !args.only_failed && args.cell.is_none() {
+                return Err(Error::invalid_input(
+                    "provide a query, only_failed, or cell",
+                ));
             }
             if args
                 .query
@@ -120,6 +131,12 @@ impl Tpmcp {
                 Ok(notebook) => notebook,
                 // A non-notebook is still searchable: its raw lines.
                 Err(reason) => {
+                    if args.cell.is_some() {
+                        return Err(Error::invalid_input(
+                            "cell applies only to a notebook; this path is not a recognized \
+                             notebook, so search it by query or with only_failed",
+                        ));
+                    }
                     return read::fallback(
                         &args.path,
                         &snapshot,
@@ -131,11 +148,19 @@ impl Tpmcp {
                     );
                 }
             };
+            let cell = match &args.cell {
+                Some(reference) => Some(crate::tools::cell::resolve_index(
+                    notebook.cells(),
+                    reference,
+                )?),
+                None => None,
+            };
             let spec = render::search::SearchSpec {
                 query: args.query,
                 sources,
                 outputs,
                 only_failed: args.only_failed,
+                cell,
                 cell_type: args.cell_type.map(|kind| kind.as_str().to_string()),
             };
             let mut search =
@@ -210,18 +235,27 @@ impl Tpmcp {
                 args.requires_python.as_deref(),
             );
             for new_cell in args.cells.unwrap_or_default() {
-                let source = if let Some(path) = new_cell.source_file {
-                    if !new_cell.source.is_empty() {
+                let crate::tools::notebook::NewCell {
+                    cell_type,
+                    source,
+                    source_file,
+                    id,
+                } = new_cell;
+                let source = if let Some(path) = source_file {
+                    if !source.is_empty() {
                         return Err(Error::invalid_input(
                             "source and source_file are mutually exclusive",
                         ));
                     }
                     fs::read(&path)?.content
                 } else {
-                    new_cell.source
+                    source
                 };
                 let index = notebook.cells().len();
-                notebook.insert_new(index, new_cell.cell_type.as_str(), &source)?;
+                notebook.insert_new(index, cell_type.as_str(), &source)?;
+                if let Some(id) = id {
+                    notebook.set_cell_id(index, &id)?;
+                }
             }
             // cell_count reports the requested cells; a scaffold cell tpmcp
             // adds (the `mo` import marimo markdown cells need) is disclosed
