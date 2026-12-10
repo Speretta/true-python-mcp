@@ -4,3 +4,8 @@
 tests/data/** -text
 examples/demo/** -text
 bench/fixture/** -text
+
+# The walkthrough markdown is parsed by tests through LF fences. Keep it LF
+# on every checkout: on Windows core.autocrlf=true used to rewrite these
+# files, so the parser found no ````json blocks and reported zero examples.
+examples/*.md text eol=lf
